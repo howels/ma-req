@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext stays permitted because Music Assistant on a LAN is often a raw IP,
+  and a network security config cannot allowlist an IP address.
+  Only the system certificate store is trusted, so a user-installed CA cannot
+  intercept an https connection.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

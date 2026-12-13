@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Room EQ</string>
+    <string name="export_apo">Export APO preset</string>
+    <string name="share_apo">Share APO preset</string>
+    <string name="export_help">In Music Assistant, open the player, then DSP, then Parametric EQ, and choose Import APO/REW Preset. The file replaces the bands on all channels. A non-zero preamp is applied with them.</string>
+    <string name="export_empty">This preset has no filter bands. Importing it clears the parametric EQ.</string>
+    <string name="measure">Measure</string>
+    <string name="review">Review with EQ applied</string>
+    <string name="review_help">Import the APO preset and leave the parametric EQ enabled. The review plays the sweep again with that EQ in the path and reports the deviation that remains.</string>
+    <string name="connect">Connect</string>
+    <string name="change_server">Change server</string>
+    <string name="change_player">Change player</string>
+    <string name="change_microphone">Change microphone</string>
+    <string name="tab_measure">Measure</string>
+    <string name="tab_setup">Setup</string>
+    <string name="open_setup">Open Setup</string>
+    <string name="setup_required">Connect the server, choose a player, and select the microphone in Setup.</string>
+    <string name="summary_server_missing">Music Assistant not connected</string>
+    <string name="summary_player_missing">No player selected</string>
+    <string name="summary_mic_missing">No microphone selected</string>
+    <string name="discovered_servers">Found on this network</string>
+    <string name="discovering">Looking for Music Assistant on the network…</string>
+    <string name="host_help">Use https:// for TLS. A plain address stays cleartext on the LAN.</string>
+    <string name="auth_help">Token from Settings → Profile, or username and password. A filled token is preferred. The session token is stored encrypted; the password is not stored.</string>
+    <string name="cal_help">Calibration file: frequency, adjustment in dB, optional phase. The adjustment is subtracted. Sensitivity is shown and not applied.</string>
+    <string name="notification_measuring">Measuring the room</string>
+</resources>

@@ -1,0 +1,19 @@
+#!/bin/bash
+# Build with the immutable android-roomeq-dev image.
+# JDK, Android SDK, and Gradle are installed in that image.
+# Containers are created with --rm and discarded. The image stays.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+image=android-roomeq-dev
+
+if ! podman image exists "$image"; then
+  echo "Building ${image} once (JDK, Android SDK, Gradle)." >&2
+  podman build --target toolchain -t "$image" "$root"
+fi
+
+exec podman run --rm \
+  -v "$root:/workspace:Z" \
+  -w /workspace \
+  "$image" \
+  ./gradlew "$@"
