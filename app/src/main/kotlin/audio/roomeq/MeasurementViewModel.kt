@@ -20,6 +20,7 @@ import audio.roomeq.audio.MicRecorder
 import audio.roomeq.audio.dspWithEnabled
 import audio.roomeq.audio.preferredSampleRate
 import audio.roomeq.audio.sweepEndpoint
+import audio.roomeq.export.ApoMemory
 import audio.roomeq.export.apoFileName
 import audio.roomeq.mass.DiscoveredMass
 import audio.roomeq.mass.MassCredentials
@@ -32,8 +33,12 @@ import audio.roomeq.measure.AnalysisOptions
 import audio.roomeq.measure.AnalysisResult
 import audio.roomeq.measure.CalibrationMic
 import audio.roomeq.measure.Deviation
+import audio.roomeq.measure.EqImmuneRegion
 import audio.roomeq.measure.MASS_FILE_SAMPLE_RATE
 import audio.roomeq.measure.MicCalibration
+import audio.roomeq.measure.PeqBand
+import audio.roomeq.measure.RefineStatus
+import audio.roomeq.measure.RememberedApo
 import audio.roomeq.measure.SpectrumPoint
 import audio.roomeq.measure.SweepHttpServer
 import audio.roomeq.measure.SweepPlay
@@ -46,8 +51,13 @@ import audio.roomeq.measure.deviationBetween
 import audio.roomeq.measure.deviationFromTarget
 import audio.roomeq.measure.equalizerApoPreset
 import audio.roomeq.measure.identifyCalibrationMic
+import audio.roomeq.measure.predictedSpectrum
+import audio.roomeq.measure.refineParametricEq
+import audio.roomeq.measure.resampleSpectrum
 import audio.roomeq.measure.spectrumOf
 import audio.roomeq.measure.stereoFlac
+import audio.roomeq.measure.targetCurveName
+import audio.roomeq.measure.withEqualiser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -59,6 +69,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.min
@@ -102,10 +116,19 @@ data class RoomEqUiState(
     val reviewNotes: List<String> = emptyList(),
     val residual: Deviation? = null,
     val predictionError: Deviation? = null,
+    val refineLabel: String = "",
+    val refineTarget: String = "",
+    val refineStopped: Boolean = false,
+    val refineBandCount: Int = 0,
+    val immune: List<EqImmuneRegion> = emptyList(),
+    val achievable: Deviation? = null,
+    val refineStatus: String = "",
+    val resultPlayerId: String? = null,
 )
 
 class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("roomeq", Context.MODE_PRIVATE)
+    private val apoMemory = ApoMemory(prefs)
     private val tokens = TokenStore(app)
     private val client = MusicAssistantClient()
     private val connectivity = app.getSystemService(ConnectivityManager::class.java)
@@ -141,6 +164,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         }
         val savedPlayer = prefs.getString("player", null)
         val host = prefs.getString("host", "").orEmpty()
+        val remembered = savedPlayer?.let { apoMemory.load(it) }
         _state.value = RoomEqUiState(
             host = host,
             port = prefs.getString("port", "8095").orEmpty(),
@@ -163,6 +187,15 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             sweepSource = SweepSourcePrefs.read { key, default -> prefs.getString(key, default) },
             massSweepUri = prefs.getString(SweepSource.MASS_URI_PREF_KEY, "").orEmpty(),
             calibrationLabel = calibrationLabel(calibration),
+            preset = remembered?.apoText.orEmpty(),
+            presetName = if (remembered == null) "" else apoFileName(null),
+            refineLabel = remembered?.let { presetLabel(it) }.orEmpty(),
+            refineTarget = remembered?.let { targetCurveName(it.target) }.orEmpty(),
+            refineStopped = remembered?.stopped == true,
+            refineBandCount = remembered?.bandCount ?: 0,
+            immune = remembered?.immune.orEmpty(),
+            achievable = remembered?.achievable,
+            refineStatus = remembered?.status?.let { refineStatusText(it) }.orEmpty(),
         )
         client.onReconnect = {
             _state.update { it.copy(status = "Reconnecting to Music Assistant") }
@@ -284,6 +317,9 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     ?: snapshot.volume
                 stopDiscovery()
                 val playerSelected = selected != null
+                val selectedName = players.firstOrNull { it.id == selected }?.name
+                val switchedPlayer = selected != snapshot.selectedPlayerId
+                val stored = if (switchedPlayer && selected != null) apoMemory.load(selected) else null
                 _state.update {
                     it.copy(
                         busy = false,
@@ -299,6 +335,15 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                         players = players,
                         selectedPlayerId = selected,
                         volume = volume,
+                        preset = if (switchedPlayer) stored?.apoText.orEmpty() else it.preset,
+                        presetName = if (selectedName == null) it.presetName else apoFileName(selectedName),
+                        refineLabel = if (switchedPlayer) stored?.let { preset -> presetLabel(preset) }.orEmpty() else it.refineLabel,
+                        refineTarget = if (switchedPlayer) stored?.let { preset -> targetCurveName(preset.target) }.orEmpty() else it.refineTarget,
+                        refineStopped = if (switchedPlayer) stored?.stopped == true else it.refineStopped,
+                        refineBandCount = if (switchedPlayer) stored?.bandCount ?: 0 else it.refineBandCount,
+                        immune = if (switchedPlayer) stored?.immune.orEmpty() else it.immune,
+                        achievable = if (switchedPlayer) stored?.achievable else it.achievable,
+                        refineStatus = if (switchedPlayer) stored?.status?.let { status -> refineStatusText(status) }.orEmpty() else it.refineStatus,
                         status = "Connected to Music Assistant ${client.serverVersion}".trim(),
                     )
                 }
@@ -318,11 +363,29 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     fun selectPlayer(id: String) {
         val player = _state.value.players.firstOrNull { it.id == id } ?: return
         prefs.edit().putString("player", id).apply()
-        _state.update {
-            it.copy(
+        val stored = apoMemory.load(id)
+        _state.update { state ->
+            val switched = state.resultPlayerId != null && state.resultPlayerId != id
+            state.copy(
                 selectedPlayerId = id,
                 editingPlayer = false,
-                volume = player.volume?.toFloat() ?: it.volume,
+                volume = player.volume?.toFloat() ?: state.volume,
+                result = if (switched) null else state.result,
+                notes = if (switched) emptyList() else state.notes,
+                review = if (switched) emptyList() else state.review,
+                reviewNotes = if (switched) emptyList() else state.reviewNotes,
+                residual = if (switched) null else state.residual,
+                predictionError = if (switched) null else state.predictionError,
+                preset = stored?.apoText ?: if (switched) "" else state.preset,
+                presetName = apoFileName(player.name),
+                refineLabel = stored?.let { presetLabel(it) }.orEmpty(),
+                refineTarget = stored?.let { targetCurveName(it.target) }.orEmpty(),
+                refineStopped = stored?.stopped == true,
+                refineBandCount = stored?.bandCount ?: 0,
+                immune = stored?.immune.orEmpty(),
+                achievable = if (switched) stored?.achievable else state.achievable ?: stored?.achievable,
+                refineStatus = stored?.status?.let { refineStatusText(it) }.orEmpty(),
+                resultPlayerId = if (switched) null else state.resultPlayerId,
             )
         }
     }
@@ -434,6 +497,51 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun refine() {
+        val snapshot = _state.value
+        if (snapshot.busy) return
+        val player = snapshot.players.firstOrNull { it.id == snapshot.selectedPlayerId }
+        val input = snapshot.inputs.firstOrNull { it.id == snapshot.selectedInputId }
+        if (!snapshot.connected || player == null || input == null) {
+            _state.update { it.copy(error = "Connect and choose a player") }
+            return
+        }
+        if (snapshot.selectedMic == null) {
+            _state.update { it.copy(showMicChoices = true, error = "Choose the microphone model") }
+            return
+        }
+        val remembered = apoMemory.load(player.id)
+        val app = getApplication<Application>()
+        if (remembered == null || remembered.bands.isEmpty()) {
+            _state.update { it.copy(error = app.getString(R.string.refine_need_measure)) }
+            return
+        }
+        if (remembered.stopped) {
+            _state.update { it.copy(error = app.getString(R.string.refine_stopped_hold)) }
+            return
+        }
+        measureJob?.cancel()
+        measureJob = viewModelScope.launch {
+            runRefine(player, input, snapshot, remembered)
+        }
+    }
+
+    fun acceptRefine() {
+        val snapshot = _state.value
+        if (snapshot.busy) return
+        val playerId = snapshot.selectedPlayerId ?: return
+        val stored = apoMemory.load(playerId) ?: return
+        if (stored.stopped && stored.status == RefineStatus.Accepted) return
+        val updated = stored.copy(stopped = true, status = RefineStatus.Accepted)
+        apoMemory.save(updated)
+        _state.update {
+            it.copy(
+                refineStopped = true,
+                refineStatus = refineStatusText(RefineStatus.Accepted),
+            )
+        }
+    }
+
     fun cancel() {
         mic.requestStop()
         measureJob?.cancel()
@@ -458,6 +566,13 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 reviewNotes = emptyList(),
                 residual = null,
                 predictionError = null,
+                refineLabel = "",
+                refineTarget = "",
+                refineStopped = false,
+                refineBandCount = 0,
+                immune = emptyList(),
+                achievable = null,
+                refineStatus = "",
                 status = sweepStatus("Preparing the sweep", snapshot.sweepSource),
             )
         }
@@ -489,6 +604,22 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             }
             val notes = captureNotes(result.warnings, input, snapshot.selectedMic, session.capture.sourceName)
             val preset = equalizerApoPreset(result.bands, result.preampDb)
+            val remembered = RememberedApo(
+                playerId = player.id,
+                exportedAtEpochMs = System.currentTimeMillis(),
+                target = options.target,
+                preampDb = result.preampDb,
+                apoText = preset,
+                bands = result.bands,
+                sampleRate = session.stimulus.sampleRate,
+                stopped = false,
+                raw = result.measured,
+                predicted = result.predicted,
+                immune = emptyList(),
+                achievable = null,
+                status = null,
+            )
+            apoMemory.save(remembered)
             _state.update {
                 it.copy(
                     busy = false,
@@ -497,10 +628,19 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     notes = notes,
                     preset = preset,
                     presetName = apoFileName(player.name),
+                    refineLabel = presetLabel(remembered),
+                    refineTarget = targetCurveName(options.target),
+                    refineStopped = false,
+                    refineBandCount = result.bands.size,
+                    immune = emptyList(),
+                    achievable = null,
+                    refineStatus = "",
+                    resultPlayerId = player.id,
                 )
             }
         } catch (e: CancellationException) {
             _state.update { it.copy(busy = false, status = "Measurement cancelled") }
+            restoreRemembered(player.id)
             throw e
         } catch (e: Exception) {
             val message = measurementError(e)
@@ -511,6 +651,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     error = message,
                 )
             }
+            restoreRemembered(player.id)
         } finally {
             if (played) {
                 try {
@@ -626,12 +767,194 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun runRefine(
+        player: PlayerSummary,
+        input: MicInput,
+        snapshot: RoomEqUiState,
+        remembered: RememberedApo,
+    ) {
+        var server: SweepHttpServer? = null
+        var bypassed = false
+        var dspSnapshot: JSONObject? = null
+        var played = false
+        val app = getApplication<Application>()
+        _state.update {
+            it.copy(
+                busy = true,
+                error = null,
+                review = emptyList(),
+                reviewNotes = emptyList(),
+                residual = null,
+                predictionError = null,
+                status = app.getString(R.string.refine_preparing),
+            )
+        }
+        try {
+            if (snapshot.bypassDsp) {
+                _state.update { it.copy(status = "Bypassing DSP") }
+                dspSnapshot = client.dspConfig(player.id)
+                if (dspSnapshot.optBoolean("enabled", false)) {
+                    client.saveDsp(player.id, dspWithEnabled(dspSnapshot, false))
+                    bypassed = true
+                }
+            }
+            val session = playAndRecord(
+                player,
+                input,
+                snapshot.volume,
+                source = snapshot.sweepSource,
+                massUri = snapshot.massSweepUri,
+                bands = remembered.bands,
+                preampDb = remembered.preampDb,
+            ) { status ->
+                _state.update { it.copy(status = status) }
+            }
+            server = session.server
+            played = true
+            _state.update { it.copy(status = app.getString(R.string.refine_comparing)) }
+            val options = analysisOptions(snapshot).copy(target = remembered.target)
+            val captured = withContext(Dispatchers.Default) {
+                spectrumOf(session.capture.samples, session.stimulus, calibration, options)
+            }
+            if (captured.impulseContrastDb < 20.0) {
+                val notes = captureNotes(captured.warnings, input, snapshot.selectedMic, session.capture.sourceName)
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        status = "",
+                        review = captured.measured,
+                        reviewNotes = notes,
+                    )
+                }
+                return
+            }
+            if (remembered.raw.size < 2 || remembered.predicted.size < 2) {
+                throw IllegalStateException("The remembered measurement has no spectrum. Measure again.")
+            }
+            val grid = captured.measured.map { it.hz }
+            val proposal = withContext(Dispatchers.Default) {
+                val raw = resampleSpectrum(remembered.raw, grid)
+                val predicted = resampleSpectrum(remembered.predicted, grid)
+                val fitted = refineParametricEq(
+                    baseline = raw,
+                    predicted = predicted,
+                    refined = captured.measured,
+                    existing = remembered.bands,
+                    existingPreampDb = remembered.preampDb,
+                    sampleRate = session.stimulus.sampleRate,
+                    options = options,
+                    priorImmune = remembered.immune,
+                )
+                fitted to (raw to predicted)
+            }
+            val fitted = proposal.first
+            val raw = proposal.second.first
+            val predicted = proposal.second.second
+            val bands = if (fitted.changed) fitted.bands else remembered.bands
+            val preamp = if (fitted.changed) fitted.preampDb else remembered.preampDb
+            val text = if (fitted.changed) equalizerApoPreset(bands, preamp) else remembered.apoText
+            val predictedNext = if (fitted.changed) {
+                predictedSpectrum(raw, bands, preamp, session.stimulus.sampleRate)
+            } else {
+                predicted
+            }
+            val stored = remembered.copy(
+                exportedAtEpochMs = if (fitted.changed) System.currentTimeMillis() else remembered.exportedAtEpochMs,
+                preampDb = preamp,
+                apoText = text,
+                bands = bands,
+                sampleRate = session.stimulus.sampleRate,
+                stopped = fitted.stopped,
+                raw = raw,
+                predicted = predictedNext,
+                immune = fitted.immune,
+                achievable = fitted.achievable,
+                status = fitted.status,
+            )
+            apoMemory.save(stored)
+            val shownTarget = raw.map { SpectrumPoint(it.hz, options.target.dbAt(it.hz)) }
+            val previous = if (snapshot.result != null && snapshot.resultPlayerId == player.id) snapshot.result else null
+            val shown = if (previous != null) {
+                previous.copy(
+                    measured = raw,
+                    target = shownTarget,
+                    predicted = predictedNext,
+                    bands = bands,
+                    preampDb = preamp,
+                    warnings = previous.warnings + fitted.warnings,
+                )
+            } else {
+                AnalysisResult(
+                    impulsePeakIndex = captured.impulsePeakIndex,
+                    acousticDelaySeconds = captured.acousticDelaySeconds,
+                    impulseContrastDb = captured.impulseContrastDb,
+                    recordedPeak = captured.recordedPeak,
+                    measured = raw,
+                    target = shownTarget,
+                    predicted = predictedNext,
+                    bands = bands,
+                    preampDb = preamp,
+                    warnings = captured.warnings + fitted.warnings,
+                )
+            }
+            val notes = captureNotes(captured.warnings, input, snapshot.selectedMic, session.capture.sourceName)
+                .toMutableList()
+            notes += fitted.warnings
+            _state.update {
+                it.copy(
+                    busy = false,
+                    status = app.getString(R.string.refine_done),
+                    result = shown,
+                    preset = text,
+                    presetName = apoFileName(player.name),
+                    review = captured.measured,
+                    reviewNotes = notes,
+                    residual = fitted.residual,
+                    predictionError = fitted.predictionError,
+                    refineLabel = presetLabel(stored),
+                    refineTarget = targetCurveName(stored.target),
+                    refineStopped = stored.stopped,
+                    refineBandCount = stored.bandCount,
+                    immune = stored.immune,
+                    achievable = stored.achievable,
+                    refineStatus = refineStatusText(fitted.status),
+                    resultPlayerId = player.id,
+                )
+            }
+        } catch (e: CancellationException) {
+            _state.update { it.copy(busy = false, status = "Refine cancelled") }
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(busy = false, status = "", error = measurementError(e)) }
+        } finally {
+            if (played) {
+                try {
+                    client.stop(player.id)
+                } catch (_: Exception) {
+                }
+            }
+            server?.stop()
+            if (bypassed && dspSnapshot != null) {
+                try {
+                    client.saveDsp(player.id, dspSnapshot)
+                } catch (e: Exception) {
+                    _state.update {
+                        it.copy(error = "DSP is still bypassed. Re-enable it on the player. ${e.message.orEmpty()}".trim())
+                    }
+                }
+            }
+            app.stopService(Intent(app, MeasurementService::class.java))
+        }
+    }
+
     private suspend fun playAndRecord(
         player: PlayerSummary,
         input: MicInput,
         volume: Float,
-        source: SweepSource,
-        massUri: String,
+        source: SweepSource = SweepSource.PhoneHttp,
+        massUri: String = "",
+        bands: List<PeqBand> = emptyList(),
+        preampDb: Double = 0.0,
         onStatus: (String) -> Unit,
     ): PlayedSweep {
         val app = getApplication<Application>()
@@ -640,7 +963,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         }
         val advertiseHost = _state.value.sweepHost.trim().ifEmpty { null }
         val prepared = withContext(Dispatchers.IO) {
-            prepareSweep(source, massUri, input, app, advertiseHost)
+            prepareSweep(source, massUri, input, app, advertiseHost, bands, preampDb)
         }
         var started = false
         val radio = holdRadio(app)
@@ -651,7 +974,13 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 client.powerOn(player.id)
             } catch (_: MusicAssistantException) {
             }
-            onStatus(sweepStatus("Recording. Playing the sweep on ${player.name}", source))
+            onStatus(
+                when {
+                    bands.isNotEmpty() || preampDb != 0.0 ->
+                        app.getString(R.string.refine_recording, player.name)
+                    else -> sweepStatus("Recording. Playing the sweep on ${player.name}", source)
+                },
+            )
             val capture = coroutineScope {
                 val recording = async(Dispatchers.IO) {
                     val leadMs = 8_000L
@@ -697,9 +1026,16 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         input: MicInput,
         app: Application,
         advertiseHost: String?,
+        bands: List<PeqBand>,
+        preampDb: Double,
     ): PreparedSweep {
+        if ((bands.isNotEmpty() || preampDb != 0.0) && source != SweepSource.PhoneHttp) {
+            throw IllegalStateException(
+                "Refine needs the phone HTTP sweep source so the app can equalise the stimulus",
+            )
+        }
         val opened = sweepMediaToPlay(source.name, massUri) {
-            openPhoneSweep(input, app, advertiseHost)
+            openPhoneSweep(input, app, advertiseHost, bands, preampDb)
         }
         return when (opened) {
             is SweepPlay.MassFile -> PreparedSweep(
@@ -738,6 +1074,53 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     private fun savedMic(productName: String): CalibrationMic? {
         val stored = prefs.getString(micPreferenceKey(productName), null) ?: return null
         return runCatching { CalibrationMic.valueOf(stored) }.getOrNull()
+    }
+
+    private fun restoreRemembered(playerId: String) {
+        val stored = apoMemory.load(playerId)
+        _state.update { state ->
+            if (stored == null) {
+                state
+            } else {
+                state.copy(
+                    preset = stored.apoText,
+                    refineLabel = presetLabel(stored),
+                    refineTarget = targetCurveName(stored.target),
+                    refineStopped = stored.stopped,
+                    refineBandCount = stored.bandCount,
+                    immune = stored.immune,
+                    achievable = stored.achievable,
+                    refineStatus = stored.status?.let { refineStatusText(it) }.orEmpty(),
+                )
+            }
+        }
+    }
+
+    private fun presetLabel(stored: RememberedApo): String {
+        val app = getApplication<Application>()
+        return app.getString(
+            R.string.refine_preset_label,
+            formatPresetTime(stored.exportedAtEpochMs),
+            stored.bandCount,
+        )
+    }
+
+    private fun refineStatusText(status: RefineStatus): String {
+        val app = getApplication<Application>()
+        return when (status) {
+            RefineStatus.ReplacementReady -> app.getString(R.string.refine_status_ready)
+            RefineStatus.NoFurtherBands -> app.getString(R.string.refine_status_none)
+            RefineStatus.ImmuneLimit -> app.getString(R.string.refine_status_immune)
+            RefineStatus.Accepted -> app.getString(R.string.refine_stopped)
+        }
+    }
+
+    private fun formatPresetTime(epochMs: Long): String {
+        val zone = ZoneId.systemDefault()
+        val time = Instant.ofEpochMilli(epochMs).atZone(zone)
+        val today = LocalDate.now(zone)
+        val pattern = if (time.toLocalDate() == today) "HH:mm" else "d MMM HH:mm"
+        return time.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
     }
 
     override fun onCleared() {
@@ -840,11 +1223,14 @@ private fun openPhoneSweep(
     input: MicInput,
     app: Application,
     advertiseHost: String?,
+    bands: List<PeqBand> = emptyList(),
+    preampDb: Double = 0.0,
 ): OpenPhoneSweep {
     val sampleRate = preferredSampleRate(input)
     val f2 = min(20_000.0, sampleRate * 0.45)
-    val stimulus = SweepStimulus.generate(sampleRate = sampleRate, f2 = f2)
-    val flac = stereoFlac(stimulus.sweep, stimulus.sampleRate)
+    val generated = SweepStimulus.generate(sampleRate = sampleRate, f2 = f2)
+    val played = generated.withEqualiser(bands, preampDb)
+    val flac = stereoFlac(played.sweep, played.sampleRate)
     val endpoint = sweepEndpoint(app, advertiseHost)
     val path = "/sweep/${java.util.UUID.randomUUID()}.flac"
     val server = SweepHttpServer(
@@ -854,7 +1240,7 @@ private fun openPhoneSweep(
         path = path,
     ).also { it.start() }
     val url = "http://${endpoint.urlHost}:${server.port}$path"
-    return OpenPhoneSweep(stimulus, server, url, path)
+    return OpenPhoneSweep(generated, server, url, path)
 }
 
 private data class OpenPhoneSweep(

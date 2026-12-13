@@ -32,6 +32,18 @@ A bass shelf is 0 dB at its corner and reaches its full gain one octave below th
 
 An older install that had enabled the +3 dB bass shelf, and has not yet stored a named target, opens on Harman.
 
+## Iterative refine
+
+The first measurement is the unprocessed sweep. The fitter writes a parametric preset, and the app remembers that preset for the player. Later passes do not import it into Music Assistant.
+
+Each refine pass filters the sweep samples with the current bands and preamp, then serves that FLAC on the phone HTTP path. Deconvolution still uses the inverse of the unprocessed sweep, so the spectrum is the room and the loudspeaker with that equaliser in the stimulus. Refine requires the phone HTTP sweep source. Player DSP is left as the user set it, including the optional bypass.
+
+The comparison uses the first-pass spectrum as the baseline. The prediction is that spectrum plus the magnitude of the current bands and preamp. Both the prediction and the new measurement are level-aligned at 1 kHz before the difference is taken. A bin is unresponsive when the filters predicted at least 1.5 dB of movement toward the target and the measurement moved by less than 35% of that prediction. Adjacent bins are grouped. A group is kept when it spans at least one-sixth of an octave, or when it contains a notch 8 dB or more below the target that is still within 2 dB of that depth. Those ranges are EQ-immune nulls. The fitter does not add a band there, does not raise the gain of a band whose centre lies in one, and does not add a boost within one-sixth of an octave of one.
+
+The exported preset is the full chain for Import APO/REW Preset, with no `Channel:` line. The user imports it once, when the loop has stopped or when they choose to keep the current chain.
+
+The loop stops when the incremental fit adds no useful band, or when the only remaining error sits in EQ-immune nulls. The remembered record is per player in private preferences. Absolute SPL is still out of scope.
+
 ## APO preset
 
 The export matches the text Music Assistant writes from Parametric EQ → Export APO Preset, which Import APO/REW Preset reads back. There is no `Channel:` line, so the import applies to all channels and replaces the bands already in the equaliser.
@@ -93,8 +105,6 @@ When that source is selected, the phone generates the 12 second stimulus at 48 k
 The file must be that generated sweep: 12 seconds, 20 Hz to 20 kHz, 48 kHz, both channels identical, peak −3 dBFS. A different file makes the deconvolution wrong.
 
 `Sendspin` sends audio from the phone to Music Assistant (`source@v1` / live input). The phone stays a Sendspin client. That path is not implemented on this branch yet.
-
-Iterative in-app refine (filter the stimulus on the phone and re-measure without importing into Music Assistant between passes) lands separately.
 
 ## Modules
 

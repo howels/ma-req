@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -28,9 +29,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import audio.roomeq.measure.EqImmuneRegion
 import audio.roomeq.measure.SpectrumPoint
 import kotlin.math.ceil
 import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.round
 
 private val Desired = Color(0xFFD7C4A3)
@@ -39,6 +43,8 @@ private val Predicted = Color(0xFFE2B657)
 private val Reviewed = Color(0xFF7EB8A2)
 private val Grid = Color(0xFF3E4643)
 private val DeviationFill = Color(0x33D7C4A3)
+private val ImmuneBand = Color(0x55B85C38)
+private val ImmuneLegend = Color(0xFFB85C38)
 private val frequencyMarks = doubleArrayOf(20.0, 100.0, 1_000.0, 10_000.0, 20_000.0)
 
 /**
@@ -51,6 +57,7 @@ fun ResponsePlot(
     target: List<SpectrumPoint>,
     predicted: List<SpectrumPoint>,
     review: List<SpectrumPoint> = emptyList(),
+    immune: List<EqImmuneRegion> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     if (measured.size < 2 || target.size < 2) return
@@ -117,6 +124,18 @@ fun ResponsePlot(
             }
             drawLine(Grid, Offset(left, top), Offset(left, bottom), strokeWidth = 1.5f)
             drawLine(Grid, Offset(left, bottom), Offset(right, bottom), strokeWidth = 1.5f)
+            for (region in immune) {
+                if (region.toHz < minHz || region.fromHz > maxHz) continue
+                val x0 = xOf(region.fromHz.coerceIn(minHz, maxHz))
+                val x1 = xOf(region.toHz.coerceIn(minHz, maxHz))
+                val bandLeft = min(x0, x1)
+                val bandWidth = max(x1, x0) - bandLeft
+                drawRect(
+                    color = ImmuneBand,
+                    topLeft = Offset(bandLeft, top),
+                    size = Size(bandWidth.coerceAtLeast(2f), bottom - top),
+                )
+            }
             if (predicted.size >= 2) {
                 drawPath(curve(predicted, ::xOf, ::yOf), Predicted, style = Stroke(width = 1.5f))
             }
@@ -139,6 +158,7 @@ fun ResponsePlot(
             LegendItem(Actual, "Actual")
             if (predicted.size >= 2) LegendItem(Predicted, "Predicted")
             if (review.size >= 2) LegendItem(Reviewed, "With EQ")
+            if (immune.isNotEmpty()) LegendItem(ImmuneLegend, "Null")
         }
     }
 }
