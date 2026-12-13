@@ -51,7 +51,7 @@ An AVD named `roomeq_api35` can run the debug APK. Music Assistant on the host i
 4. Connect the microphone. The iMM-6C is USB-C. If Android shows a generic USB audio name, choose Dayton Audio iMM-6C. A UMIK whose name contains the model is selected on its own.
 5. Import that microphone’s calibration `.txt`.
 6. Leave “Bypass DSP while measuring” on for the first sweep.
-7. Measure. The phone serves a FLAC sweep over HTTP, and Music Assistant plays it. Setup will gain alternate sweep sources (Music Assistant file URI; Sendspin client uplink) and Flat/Harman/B&K EQ targets.
+7. Measure. By default the phone serves a FLAC sweep over HTTP, and Music Assistant plays it. Setup can instead send the sweep as a Sendspin client uplink. That path needs the phone paired as a Sendspin source, and this build stops rather than falling back to HTTP when the Noise handshake is required. A Music Assistant file URI, and Flat/Harman/B&K EQ targets, are still deferred.
 8. Import the APO preset into the player’s parametric EQ and leave it enabled.
 9. Review with EQ applied. The sweep runs again with that EQ in the path. The result is the deviation that remains.
 

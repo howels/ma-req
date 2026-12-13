@@ -60,14 +60,37 @@ The phone and the Music Assistant host must be on a LAN that allows the host to 
 
 Music Assistant may re-encode the FLAC, and the player may resample it. A constant delay does not move the frequency response. A process that changes the sweep, including a loudness control left on at the player, does. Separate left and right sweeps, absolute SPL, and writing the DSP config from the phone are not part of this version. The window includes the room. It is not an anechoic loudspeaker measurement.
 
+## Sweep source
+
+Setup stores the sweep source. The default remains phone HTTP FLAC, and that path is unchanged. A Music Assistant-hosted file URI is selected in Setup and fails closed: this build does not play one, and it does not substitute HTTP.
+
+## Sendspin client uplink
+
+Sendspin 1.0 `source@v1` is a client role. The phone connects to Music Assistant and sends the sweep upstream. Music Assistant plays that live input on the chosen player. The phone does not run a Sendspin server, and it does not advertise `player@v1`.
+
+The socket is the Music Assistant webserver route `ws://<host>:<api-port>/sendspin`, or `wss://` when the host was entered as TLS. The native Sendspin port is not used. The first text frame is `{"type":"auth","token":"<session token>"}`. After `auth_ok`, the client sends `client/init` (version 1, suite `25519_ChaChaPoly_SHA256`).
+
+The spec’s next step is the Noise handshake. This build does not complete it. The socket accepts `client/init` and then refuses every later frame, cleartext or binary, so application messages and PCM are not sent unencrypted. Measurement stops with a Setup status and does not open the HTTP sweep server.
+
+Once a transport presents decrypted messages, the session does the rest:
+
+1. `client/hello` lists only `source@v1`. `unpaired_access.enabled` is false, so the source stays inactive until Music Assistant pairs the phone and allows its audio input. The pair method offered is `pairing_psk`, with the token held by the operator.
+2. `server/activate` must include a `source@…` role. Without it the status stays inactive and no audio is sent.
+3. One `client/time` / `server/time` sample sets the clock offset. Drift stays 0, which matches `compute_server_time` while the filter is not yet applying drift. A full eight-message burst is not collected. The spec forbids the server from closing solely because a burst is short.
+4. `client/state` reports `available: true`, `signal: present`, and the source name from Setup. `set_name` is not offered.
+5. `player_queues/play_media` is called with `<sendspin-instance-id>://audio_source/<client-id>`. That is `create_uri(MediaType.AUDIO_SOURCE, instance_id, client_id)`. `play_media` selects the URI on the player; it does not enqueue it. The instance id comes from `config/providers`, preferring an id of `sendspin` when several Sendspin providers are enabled.
+6. On `server/command` with `source.command` `start`, the client sends `client-stream/start` (`codec` `pcm`, `channels` 2, `sample_rate` 16000, 44100, or 48000, `bit_depth` 16, no `codec_header`) and then binary source-audio chunks.
+7. Each chunk is type byte 12, an 8-byte big-endian server-clock timestamp in microseconds, then little-endian signed 16-bit stereo PCM. Both channels carry the sweep, peaked at −3 dBFS, in 20 ms pieces. The timestamp is the synthetic capture time of the first sample in the chunk. After the sweep the client sends `client-stream/end` for `source`. The server’s silence-hold covers the recording tail.
+
+The client id stored on the phone is 32 random bytes, base64url without padding (43 characters). It has the shape of a Sendspin static public key and is not a Curve25519 key. Replacing it with the real Noise identity has to keep that encoding or the server will treat the phone as a new client.
+
+The handshake runs before the microphone opens. The recording lead stays 8 seconds. That window is the time for `play_media` and the server’s `start`, and the wait for `start` is 7 seconds so it falls inside the lead.
+
+EQ targets beyond flat (Harman and B&K 5128 preference curves) are still deferred. A Music Assistant-hosted sweep file is still deferred.
+
 ## Later: other sweep sources
 
-HTTP FLAC from the phone is the only sweep delivery path in this version. Two further sources are deferred:
-
 1. **Music Assistant-hosted file.** A pre-placed FLAC (or WAV) under a Local Files or SMB folder, played by URI, so Music Assistant never opens a TCP connection back to the phone.
-2. **Sendspin client uplink.** Sendspin 1.0 allows a paired **client** to send audio *to* the Music Assistant server (`source@v1` / live input / “audio input”) as well as receive audio from it. The phone stays a Sendspin client. It does not run a Sendspin server. The sweep would flow phone → Music Assistant → the chosen player. That path avoids inbound HTTP to the phone after a Wi-Fi roam.
-
-EQ targets beyond flat (Harman and B&K 5128 preference curves) are also deferred.
 
 ## Modules
 

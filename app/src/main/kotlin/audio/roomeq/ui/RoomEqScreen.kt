@@ -58,6 +58,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import audio.roomeq.MeasurementViewModel
 import audio.roomeq.R
 import audio.roomeq.RoomEqUiState
+import audio.roomeq.SweepSource
 import audio.roomeq.export.shareApoPreset
 import audio.roomeq.measure.CalibrationMic
 import audio.roomeq.measure.Deviation
@@ -323,6 +324,7 @@ private fun SetupSummary(state: RoomEqUiState, onOpenSetup: () -> Unit) {
         Text(server, style = MaterialTheme.typography.bodyMedium)
         Text(player, style = MaterialTheme.typography.bodyMedium)
         Text(mic, style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(sweepSummary(state.sweepSource)), style = MaterialTheme.typography.bodyMedium)
         if (!state.connected) {
             Button(
                 onClick = onOpenSetup,
@@ -502,6 +504,53 @@ private fun SetupTab(
     }
 
     HorizontalDivider()
+    SectionTitle("Sweep source")
+    Text(
+        stringResource(R.string.sweep_source_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    SweepSource.entries.forEach { source ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectable(
+                    selected = source == state.sweepSource,
+                    onClick = { vm.setSweepSource(source) },
+                    enabled = !state.busy,
+                )
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(stringResource(sweepChoice(source)))
+        }
+        if (source == SweepSource.MassFile && source == state.sweepSource) {
+            Text(
+                stringResource(R.string.sweep_mass_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    if (state.sweepSource == SweepSource.Sendspin) {
+        OutlinedTextField(
+            value = state.sendspinSourceName,
+            onValueChange = vm::updateSendspinSourceName,
+            label = { Text(stringResource(R.string.sendspin_source_name)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !state.busy,
+        )
+        if (state.sendspinStatus.isNotEmpty()) {
+            Text(
+                state.sendspinStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    HorizontalDivider()
     SectionTitle("Microphone")
     val input = state.inputs.firstOrNull { it.id == state.selectedInputId }
     if (input != null && state.selectedMic != null && !state.editingMicrophone) {
@@ -608,6 +657,22 @@ private fun MicrophoneChoice(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+private fun sweepChoice(source: SweepSource): Int {
+    return when (source) {
+        SweepSource.PhoneHttp -> R.string.sweep_phone_http
+        SweepSource.Sendspin -> R.string.sweep_sendspin
+        SweepSource.MassFile -> R.string.sweep_mass_file
+    }
+}
+
+private fun sweepSummary(source: SweepSource): Int {
+    return when (source) {
+        SweepSource.PhoneHttp -> R.string.summary_sweep_http
+        SweepSource.Sendspin -> R.string.summary_sweep_sendspin
+        SweepSource.MassFile -> R.string.summary_sweep_file
     }
 }
 

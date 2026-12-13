@@ -17,9 +17,9 @@ import java.util.concurrent.TimeUnit
  * accepted socket is handled on its own thread. Bind to every interface. The
  * path should be unguessable, because the socket has no further authentication.
  *
- * Later alternatives (not implemented here): a Music Assistant-hosted file URI,
- * or a Sendspin 1.0 client uplink where the phone sends audio to the server
- * as a client — the phone is not a Sendspin server.
+ * A Sendspin 1.0 source client, which sends the sweep to Music Assistant
+ * instead of serving it here, lives in `audio.roomeq.sendspin`. That path
+ * does not open this server. A Music Assistant-hosted file URI is still deferred.
  */
 class SweepHttpServer(
     private val flac: ByteArray,

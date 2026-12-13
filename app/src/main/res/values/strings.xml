@@ -25,4 +25,13 @@
     <string name="auth_help">Token from Settings → Profile, or username and password. A filled token is preferred. The session token is stored encrypted; the password is not stored.</string>
     <string name="cal_help">Calibration file: frequency, adjustment in dB, optional phase. The adjustment is subtracted. Sensitivity is shown and not applied.</string>
     <string name="notification_measuring">Measuring the room</string>
+    <string name="sweep_phone_http">Phone HTTP FLAC</string>
+    <string name="sweep_sendspin">Sendspin client uplink</string>
+    <string name="sweep_mass_file">Music Assistant file</string>
+    <string name="sweep_mass_unavailable">Not available in this build.</string>
+    <string name="sweep_source_help">Phone HTTP FLAC is the default. Sendspin sends the sweep to Music Assistant as a client. The phone is not a Sendspin server. Pair it and allow its audio input. This build stops if the Noise handshake is required, and does not fall back to HTTP.</string>
+    <string name="sendspin_source_name">Source name</string>
+    <string name="summary_sweep_http">Sweep: phone HTTP FLAC</string>
+    <string name="summary_sweep_sendspin">Sweep: Sendspin client</string>
+    <string name="summary_sweep_file">Sweep: Music Assistant file</string>
 </resources>

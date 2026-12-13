@@ -15,6 +15,9 @@ kotlin {
 
 dependencies {
     implementation(libs.java.flac.encoder)
+    implementation(libs.coroutines.core)
+    compileOnly(libs.json)
+    testImplementation(libs.json)
     testImplementation(libs.junit.jupiter)
 }
 
