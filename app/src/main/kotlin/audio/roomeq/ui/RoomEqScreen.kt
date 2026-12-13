@@ -19,10 +19,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
@@ -61,6 +63,7 @@ import audio.roomeq.RoomEqUiState
 import audio.roomeq.export.shareApoPreset
 import audio.roomeq.measure.CalibrationMic
 import audio.roomeq.measure.Deviation
+import audio.roomeq.measure.EqImmuneRegion
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
@@ -255,7 +258,8 @@ private fun MeasureTab(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        ResponsePlot(result.measured, result.target, result.predicted, state.review)
+        ResponsePlot(result.measured, result.target, result.predicted, state.review, state.immune)
+        ImmuneNulls(state.immune)
         Text(
             "Delay ${String.format(Locale.US, "%.2f", result.acousticDelaySeconds)} s. Impulse contrast ${String.format(Locale.US, "%.0f", result.impulseContrastDb)} dB. Preamp ${String.format(Locale.US, "%.2f", result.preampDb)} dB.",
             style = MaterialTheme.typography.bodySmall,
@@ -283,6 +287,7 @@ private fun MeasureTab(
         OutlinedButton(onClick = onSharePreset, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.share_apo))
         }
+        RefinePanel(state = state, vm = vm, showNulls = false)
         OutlinedButton(
             onClick = vm::review,
             enabled = !state.busy,
@@ -301,6 +306,77 @@ private fun MeasureTab(
         }
         state.reviewNotes.forEach { note ->
             Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+    } else if (state.refineLabel.isNotEmpty()) {
+        HorizontalDivider()
+        if (state.preset.isNotEmpty()) {
+            SectionTitle("APO preset")
+            Text(stringResource(R.string.export_help))
+            SelectionContainer {
+                Text(state.preset, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+            }
+            Button(onClick = onSavePreset, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.export_apo))
+            }
+            OutlinedButton(onClick = onSharePreset, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.share_apo))
+            }
+        }
+        RefinePanel(state = state, vm = vm, showNulls = true)
+    }
+}
+
+@Composable
+private fun RefinePanel(state: RoomEqUiState, vm: MeasurementViewModel, showNulls: Boolean) {
+    if (state.refineLabel.isEmpty()) return
+    Text(stringResource(R.string.refine_active, state.refineLabel))
+    if (state.refineTarget.isNotEmpty()) {
+        Text(
+            stringResource(R.string.refine_target, state.refineTarget),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (showNulls) ImmuneNulls(state.immune)
+    state.achievable?.let { achievable ->
+        Text(stringResource(R.string.refine_achievable, bandLabel(achievable), deviationLabel(achievable)))
+    }
+    if (state.refineStatus.isNotEmpty()) {
+        Text(state.refineStatus)
+    }
+    val canRefine = !state.busy && !state.refineStopped && state.refineBandCount > 0
+    OutlinedButton(
+        onClick = vm::refine,
+        enabled = canRefine,
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(stringResource(R.string.refine)) }
+    OutlinedButton(
+        onClick = vm::acceptRefine,
+        enabled = !state.busy && !state.refineStopped && state.refineLabel.isNotEmpty(),
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(stringResource(R.string.refine_accept)) }
+    Text(
+        stringResource(R.string.refine_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun ImmuneNulls(regions: List<EqImmuneRegion>) {
+    if (regions.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        regions.forEach { region ->
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                Text(
+                    stringResource(R.string.refine_null_chip, hzLabel(region.fromHz), hzLabel(region.toHz)),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
         }
     }
 }

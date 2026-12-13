@@ -18,6 +18,20 @@ Measurement does not read or write Music Assistant DSP by default. It plays the 
 
 After the preset is imported and the parametric EQ is enabled on the player, Review plays the same sweep with DSP left as the user set it. The app does not read the DSP config. The new spectrum is not fitted again. The app reports the mean and peak absolute difference from the target inside the fit band, and the difference from the predicted curve after removing the level offset at 1 kHz. The preamp is a level change, so it is not counted as tonal error.
 
+## Iterative refine
+
+The first measurement is the unprocessed sweep. The fitter writes a parametric preset, and the app remembers that preset for the player. Later passes do not import it into Music Assistant.
+
+Each refine pass filters the sweep samples with the current bands and preamp, then serves that FLAC on the same path as the first pass. Deconvolution still uses the inverse of the unprocessed sweep, so the spectrum is the room and the loudspeaker with that equaliser in the stimulus. Player DSP is left as the user set it, including the optional bypass. The app does not write parametric EQ between passes.
+
+The comparison uses the first-pass spectrum as the baseline. The prediction is that spectrum plus the magnitude of the current bands and preamp. Both the prediction and the new measurement are level-aligned at 1 kHz before the difference is taken, so the preamp and the spectrum normalisation are not treated as a miss. A bin is unresponsive when the filters predicted at least 1.5 dB of movement toward the target and the measurement moved by less than 35% of that prediction. Adjacent bins are grouped. A group is kept when it spans at least one-sixth of an octave, or when it contains a notch 8 dB or more below the target that is still within 2 dB of that depth. Those ranges are EQ-immune nulls. The fitter does not add a band there, does not raise the gain of a band whose centre lies in one, and does not add a boost within one-sixth of an octave of one. Filter energy that spills into a null is penalised, so a wide cut or boost is not used to dig around the hole.
+
+The exported preset is the full chain: kept bands, any gain changes, new bands, and a recomputed preamp. It is the text Import APO/REW Preset already accepts, with no `Channel:` line. The user imports it once, when the loop has stopped or when they choose to keep the current chain. Another refine pass plays that chain on the sweep in the app. It does not require the previous chain to be loaded on the player.
+
+The loop stops when the incremental fit adds no band and no gain change that clears the existing stop threshold and the 0.4 dB minimum gain, or when the only remaining error above that threshold sits in EQ-immune nulls. The remembered preset is the last chain that was kept. The Measure tab reports the mean and peak absolute error inside the fit band with those nulls left out. When the nulls are the limit, the status is that further EQ will not improve them and they are a room or loudspeaker limit.
+
+The remembered record is per player, in private preferences: the APO text, the time, the target curve, the band count, the preamp, the first-pass spectrum, the current prediction, the immune ranges, and whether the loop has stopped. A new measurement replaces it. Absolute SPL is still out of scope. If the filtered sweep would exceed full scale it is attenuated just enough to avoid clipping. That guard is broadband. A preamp that only makes the sweep quieter is kept in the file, and the 1 kHz normalisation still removes level from the curve.
+
 ## APO preset
 
 The export matches the text Music Assistant writes from Parametric EQ → Export APO Preset, which Import APO/REW Preset reads back. There is no `Channel:` line, so the import applies to all channels and replaces the bands already in the equaliser.

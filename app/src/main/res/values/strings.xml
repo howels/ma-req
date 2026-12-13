@@ -25,4 +25,22 @@
     <string name="auth_help">Token from Settings → Profile, or username and password. A filled token is preferred. The session token is stored encrypted; the password is not stored.</string>
     <string name="cal_help">Calibration file: frequency, adjustment in dB, optional phase. The adjustment is subtracted. Sensitivity is shown and not applied.</string>
     <string name="notification_measuring">Measuring the room</string>
+    <string name="refine">Refine</string>
+    <string name="refine_accept">Accept / stop refining</string>
+    <string name="refine_active">Active for refine: %1$s</string>
+    <string name="refine_preset_label">Preset from %1$s · %2$d bands</string>
+    <string name="refine_target">Target: %1$s</string>
+    <string name="refine_help">Refine filters the sweep in the app and plays that file. Music Assistant does not need the preset loaded. The next fit skips nulls that did not move.</string>
+    <string name="refine_null_chip">EQ-immune null %1$s–%2$s</string>
+    <string name="refine_achievable">Achievable error, excluding EQ-immune nulls, %1$s: %2$s.</string>
+    <string name="refine_status_ready">Replacement preset ready. Refine again to test it, or export it when you want it on the player.</string>
+    <string name="refine_status_none">Further EQ will not reduce the remaining error.</string>
+    <string name="refine_status_immune">Further EQ will not improve these nulls; treat as room/speaker limit.</string>
+    <string name="refine_stopped">Refinement stopped. The remembered preset stays as it is.</string>
+    <string name="refine_recording">Recording. Playing the equalised sweep on %1$s.</string>
+    <string name="refine_preparing">Preparing the refined sweep</string>
+    <string name="refine_comparing">Comparing the equalised response</string>
+    <string name="refine_done">Refine pass complete</string>
+    <string name="refine_need_measure">Measure this player before refining.</string>
+    <string name="refine_stopped_hold">Refinement is stopped. Measure again to start a new preset.</string>
 </resources>
