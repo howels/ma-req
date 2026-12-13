@@ -193,11 +193,11 @@ fun lanIpv4(context: Context): String? {
 }
 
 /**
- * Address advertised in the Music Assistant URL, and the address the sweep
- * server binds. The server listens on every interface. The URL uses the
- * phone's current LAN address, read when measurement starts, so a Wi-Fi roam
- * is picked up. On an emulator the host reaches the guest through
- * `adb forward`, so the URL uses 127.0.0.1.
+ * Address advertised in the Music Assistant URL. The sweep server binds every
+ * interface. The URL carries a host that Music Assistant can open a TCP
+ * connection to. That is the phone's LAN address, or [advertiseHost] when the
+ * device address is not reachable (emulator QEMU NAT). Loopback is never
+ * advertised: Music Assistant would fetch from itself and find nothing to play.
  */
 data class SweepEndpoint(
     val bindAddress: InetAddress,
@@ -205,21 +205,27 @@ data class SweepEndpoint(
     val preferredPort: Int,
 )
 
-fun sweepEndpoint(context: Context): SweepEndpoint {
-    // Emulator: the host reaches the guest through adb forward on a fixed port.
-    if (isEmulator()) {
-        return SweepEndpoint(
-            bindAddress = InetAddress.getByName("0.0.0.0"),
-            urlHost = "127.0.0.1",
-            preferredPort = EMULATOR_SWEEP_PORT,
+fun sweepEndpoint(context: Context, advertiseHost: String? = null): SweepEndpoint {
+    val override = advertiseHost?.trim().orEmpty()
+    val lan = override.ifEmpty { lanIpv4(context) }
+        ?: throw IllegalStateException("The phone has no LAN address. Connect it to Wi-Fi.")
+    if (lan.startsWith("127.")) {
+        throw IllegalStateException(
+            "Music Assistant cannot download the sweep from $lan. Use the phone's LAN address.",
         )
     }
-    val lan = lanIpv4(context)
-        ?: throw IllegalStateException("The phone has no LAN address. Connect it to Wi-Fi.")
+    if (override.isEmpty() && isEmulator() && lan.startsWith("10.0.2.")) {
+        throw IllegalStateException(
+            "The emulator NAT address $lan is not reachable from Music Assistant. " +
+                "Set the sweep host to this computer's LAN address and run " +
+                "adb forward tcp:$EMULATOR_SWEEP_PORT tcp:$EMULATOR_SWEEP_PORT.",
+        )
+    }
+    val preferredPort = if (isEmulator()) EMULATOR_SWEEP_PORT else 0
     return SweepEndpoint(
         bindAddress = InetAddress.getByName("0.0.0.0"),
         urlHost = lan,
-        preferredPort = 0,
+        preferredPort = preferredPort,
     )
 }
 

@@ -344,6 +344,31 @@ private fun SetupSummary(state: RoomEqUiState, onOpenSetup: () -> Unit) {
 }
 
 @Composable
+@Composable
+private fun SweepHostField(
+    state: RoomEqUiState,
+    vm: MeasurementViewModel,
+    enabled: Boolean,
+    keyboardHide: () -> Unit = {},
+) {
+    Text(
+        stringResource(R.string.sweep_host_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedTextField(
+        value = state.sweepHost,
+        onValueChange = vm::updateSweepHost,
+        label = { Text(stringResource(R.string.sweep_host)) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = enabled,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+        keyboardActions = KeyboardActions(onDone = { keyboardHide() }),
+    )
+}
+
+@Composable
 private fun SetupTab(
     state: RoomEqUiState,
     vm: MeasurementViewModel,
@@ -370,6 +395,7 @@ private fun SetupTab(
         TextButton(onClick = vm::editConnection, enabled = !state.busy) {
             Text(stringResource(R.string.change_server))
         }
+        SweepHostField(state = state, vm = vm, enabled = !state.busy)
     } else {
         Text(
             stringResource(R.string.host_help),
@@ -416,6 +442,7 @@ private fun SetupTab(
                 imeAction = ImeAction.Next,
             ),
         )
+        SweepHostField(state = state, vm = vm, enabled = !state.busy, keyboardHide = keyboardHide)
         Text(
             stringResource(R.string.auth_help),
             style = MaterialTheme.typography.bodySmall,

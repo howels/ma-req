@@ -19,17 +19,15 @@ fun <T> sweepMediaToPlay(
     source: String,
     massUri: String,
     phoneHttp: () -> T,
-): SweepPlay<T> {
-    return when (source) {
-        "MassFile" -> {
-            val uri = massUri.trim()
-            require(uri.isNotBlank()) {
-                "Enter the Music Assistant file URI for the sweep"
-            }
-            SweepPlay.MassFile(uri)
+): SweepPlay<T> = when (source) {
+    "MassFile" -> {
+        val uri = massUri.trim()
+        require(uri.isNotBlank()) {
+            "Enter the Music Assistant file URI for the sweep"
         }
-        "PhoneHttp" -> SweepPlay.PhoneHttp(phoneHttp())
-        "Sendspin" -> throw IllegalStateException("Sendspin sweep playback is not available")
-        else -> throw IllegalArgumentException("Unknown sweep source $source")
+        SweepPlay.MassFile(uri)
     }
+    "PhoneHttp" -> SweepPlay.PhoneHttp(phoneHttp())
+    "Sendspin" -> error("Sendspin sweep playback is not available")
+    else -> error("Unknown sweep source $source")
 }

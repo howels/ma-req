@@ -22,6 +22,8 @@
     <string name="discovered_servers">Found on this network</string>
     <string name="discovering">Looking for Music Assistant on the network…</string>
     <string name="host_help">Use https:// for TLS. A plain address stays cleartext on the LAN.</string>
+    <string name="sweep_host">Sweep host</string>
+    <string name="sweep_host_help">Address Music Assistant uses to download the sweep. Leave blank for this device’s LAN address. On an emulator, set the computer’s LAN address and run adb forward for port 18765.</string>
     <string name="auth_help">Token from Settings → Profile, or username and password. A filled token is preferred. The session token is stored encrypted; the password is not stored.</string>
     <string name="cal_help">Calibration file: frequency, adjustment in dB, optional phase. The adjustment is subtracted. Sensitivity is shown and not applied.</string>
     <string name="mass_file_uri">Music Assistant file URI</string>

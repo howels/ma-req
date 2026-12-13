@@ -65,6 +65,8 @@ import kotlin.math.min
 data class RoomEqUiState(
     val host: String = "",
     val port: String = "8095",
+    /** Host Music Assistant should dial for the sweep. Blank uses this device's LAN address. */
+    val sweepHost: String = "",
     val username: String = "",
     val password: String = "",
     val token: String = "",
@@ -141,6 +143,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = RoomEqUiState(
             host = host,
             port = prefs.getString("port", "8095").orEmpty(),
+            sweepHost = prefs.getString("sweep_host", "").orEmpty(),
             username = prefs.getString("username", "").orEmpty(),
             token = try {
                 tokens.load()
@@ -165,6 +168,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateHost(value: String) = _state.update { it.copy(host = value, error = null) }
     fun updatePort(value: String) = _state.update { it.copy(port = value, error = null) }
+    fun updateSweepHost(value: String) {
+        prefs.edit().putString("sweep_host", value.trim()).apply()
+        _state.update { it.copy(sweepHost = value, error = null) }
+    }
     fun updateUsername(value: String) = _state.update { it.copy(username = value, error = null) }
     fun updatePassword(value: String) = _state.update { it.copy(password = value, error = null) }
     fun updateToken(value: String) = _state.update { it.copy(token = value, error = null) }
@@ -624,8 +631,9 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("Allow microphone access before measuring")
         }
+        val advertiseHost = _state.value.sweepHost.trim().ifEmpty { null }
         val prepared = withContext(Dispatchers.IO) {
-            prepareSweep(source, massUri, input, app)
+            prepareSweep(source, massUri, input, app, advertiseHost)
         }
         var started = false
         val radio = holdRadio(app)
@@ -681,9 +689,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         massUri: String,
         input: MicInput,
         app: Application,
+        advertiseHost: String?,
     ): PreparedSweep {
         val opened = sweepMediaToPlay(source.name, massUri) {
-            openPhoneSweep(input, app)
+            openPhoneSweep(input, app, advertiseHost)
         }
         return when (opened) {
             is SweepPlay.MassFile -> PreparedSweep(
@@ -820,12 +829,16 @@ private fun measurementError(error: Exception): String {
     }
 }
 
-private fun openPhoneSweep(input: MicInput, app: Application): OpenPhoneSweep {
+private fun openPhoneSweep(
+    input: MicInput,
+    app: Application,
+    advertiseHost: String?,
+): OpenPhoneSweep {
     val sampleRate = preferredSampleRate(input)
     val f2 = min(20_000.0, sampleRate * 0.45)
     val stimulus = SweepStimulus.generate(sampleRate = sampleRate, f2 = f2)
     val flac = stereoFlac(stimulus.sweep, stimulus.sampleRate)
-    val endpoint = sweepEndpoint(app)
+    val endpoint = sweepEndpoint(app, advertiseHost)
     val path = "/sweep/${java.util.UUID.randomUUID()}.flac"
     val server = SweepHttpServer(
         flac = flac,

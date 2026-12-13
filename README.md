@@ -41,7 +41,7 @@ podman build --target export -o type=local,dest=. .
 
 ### Emulator
 
-An AVD named `roomeq_api35` can run the debug APK. Music Assistant on the host is reached with `adb reverse tcp:8095 tcp:8095`. The app detects the emulator and serves the sweep on `127.0.0.1:18765`, so the host also needs `adb forward tcp:18765 tcp:18765`. `tools/mass_stub.py` is a minimal WebSocket stand-in for connect and measure smoke tests.
+An AVD named `roomeq_api35` can run the debug APK against `tools/mass_stub.py` on the host (`adb reverse tcp:8095 tcp:8095`). The sweep URL never uses `127.0.0.1`: Music Assistant must open a TCP connection to the device that serves the FLAC. On a physical phone that is the Wi-Fi address. On the emulator, QEMU NAT (`10.0.2.15`) is unreachable from Music Assistant on the LAN, so set Sweep host to the computer's LAN address, run `adb forward tcp:18765 tcp:18765`, and relay that port onto the LAN interface if needed (`socat` or equivalent). `adb forward` alone listens on loopback only.
 
 ## Measure
 
