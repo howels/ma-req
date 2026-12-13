@@ -53,7 +53,8 @@ An AVD named `roomeq_api35` can run the debug APK against `tools/mass_stub.py` o
 6. Leave “Bypass DSP while measuring” on for the first sweep.
 7. Choose Flat, Harman, or B&K 5128 on Measure (relative to 1 kHz, not absolute SPL). By default the phone serves a FLAC sweep over HTTP. Setup can instead play a stereo 48 kHz file Music Assistant already indexes, or send the sweep as a Sendspin client uplink. Sendspin needs the phone paired as a Sendspin source. This build stops rather than falling back to HTTP when the Noise handshake is required.
 8. Import the APO preset into the player’s parametric EQ and leave it enabled.
-9. Review with EQ applied. The sweep runs again with that EQ in the path. The result is the deviation that remains.
+9. Optional: Refine on Measure applies the remembered PEQ to the phone HTTP sweep and measures again without importing the preset between passes. Sendspin and Music Assistant file sources cannot refine in-app.
+10. Review with EQ applied. The sweep runs again with that EQ in the path. The result is the deviation that remains.
 
 ## Load the preset
 
