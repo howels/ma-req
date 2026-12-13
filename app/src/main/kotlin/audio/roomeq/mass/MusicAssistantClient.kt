@@ -14,6 +14,8 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import audio.roomeq.measure.ServerEndpoint
+import audio.roomeq.sendspin.SendspinStatus
+import audio.roomeq.sendspin.parseSendspinInstanceId
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -180,6 +182,16 @@ class MusicAssistantClient {
                 .put("media", url)
                 .put("option", "replace"),
         )
+    }
+
+    /**
+     * Instance id of the Sendspin player provider. A live input URI is
+     * `<instance-id>://audio_source/<client-id>`. `play_media` selects that
+     * URI on the player instead of enqueueing it.
+     */
+    suspend fun sendspinInstanceId(): String {
+        val id = parseSendspinInstanceId(command("config/providers").opt("result"))
+        return id ?: throw MusicAssistantException(SendspinStatus.NO_PROVIDER)
     }
 
     suspend fun dspConfig(playerId: String): JSONObject {

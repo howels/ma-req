@@ -423,7 +423,6 @@ private fun SetupSummary(state: RoomEqUiState, onOpenSetup: () -> Unit) {
 }
 
 @Composable
-@Composable
 private fun SweepHostField(
     state: RoomEqUiState,
     vm: MeasurementViewModel,
@@ -612,6 +611,11 @@ private fun SetupTab(
 
     HorizontalDivider()
     SectionTitle("Sweep source")
+    Text(
+        stringResource(R.string.sweep_source_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     SweepSource.entries.forEach { source ->
         Row(
             modifier = Modifier
@@ -655,6 +659,23 @@ private fun SetupTab(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+    if (state.sweepSource == SweepSource.Sendspin) {
+        OutlinedTextField(
+            value = state.sendspinSourceName,
+            onValueChange = vm::updateSendspinSourceName,
+            label = { Text(stringResource(R.string.sendspin_source_name)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !state.busy,
+        )
+        if (state.sendspinStatus.isNotEmpty()) {
+            Text(
+                state.sendspinStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 
     HorizontalDivider()

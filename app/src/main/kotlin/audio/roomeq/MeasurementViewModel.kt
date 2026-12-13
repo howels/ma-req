@@ -58,6 +58,13 @@ import audio.roomeq.measure.spectrumOf
 import audio.roomeq.measure.stereoFlac
 import audio.roomeq.measure.targetCurveName
 import audio.roomeq.measure.withEqualiser
+import audio.roomeq.sendspin.SendspinLink
+import audio.roomeq.sendspin.SendspinSourceClient
+import audio.roomeq.sendspin.SendspinStatus
+import audio.roomeq.sendspin.isSendspinClientId
+import audio.roomeq.sendspin.liveInputUri
+import audio.roomeq.sendspin.newSendspinClientId
+import audio.roomeq.sendspin.requireSendspinSampleRate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -124,6 +131,8 @@ data class RoomEqUiState(
     val achievable: Deviation? = null,
     val refineStatus: String = "",
     val resultPlayerId: String? = null,
+    val sendspinSourceName: String = "Room EQ sweep",
+    val sendspinStatus: String = "",
 )
 
 class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
@@ -165,6 +174,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         val savedPlayer = prefs.getString("player", null)
         val host = prefs.getString("host", "").orEmpty()
         val remembered = savedPlayer?.let { apoMemory.load(it) }
+        val sweepSource = SweepSourcePrefs.read { key, default -> prefs.getString(key, default) }
         _state.value = RoomEqUiState(
             host = host,
             port = prefs.getString("port", "8095").orEmpty(),
@@ -196,6 +206,9 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             immune = remembered?.immune.orEmpty(),
             achievable = remembered?.achievable,
             refineStatus = remembered?.status?.let { refineStatusText(it) }.orEmpty(),
+            sendspinSourceName = prefs.getString("sendspin_source_name", "Room EQ sweep").orEmpty()
+                .ifBlank { "Room EQ sweep" },
+            sendspinStatus = if (sweepSource == SweepSource.Sendspin) SendspinStatus.INACTIVE else "",
         )
         client.onReconnect = {
             _state.update { it.copy(status = "Reconnecting to Music Assistant") }
@@ -267,12 +280,28 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         SweepSourcePrefs.write(source) { key, value ->
             prefs.edit().putString(key, value).apply()
         }
-        _state.update { it.copy(sweepSource = source, error = null) }
+        _state.update {
+            it.copy(
+                sweepSource = source,
+                error = null,
+                sendspinStatus = if (source == SweepSource.Sendspin) {
+                    it.sendspinStatus.ifBlank { SendspinStatus.INACTIVE }
+                } else {
+                    ""
+                },
+            )
+        }
     }
 
     fun updateMassSweepUri(value: String) {
         prefs.edit().putString(SweepSource.MASS_URI_PREF_KEY, value).apply()
         _state.update { it.copy(massSweepUri = value, error = null) }
+    }
+
+    fun updateSendspinSourceName(value: String) {
+        val name = value.take(64)
+        prefs.edit().putString("sendspin_source_name", name).apply()
+        _state.update { it.copy(sendspinSourceName = name) }
     }
 
     fun connect() {
@@ -592,6 +621,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 snapshot.volume,
                 snapshot.sweepSource,
                 snapshot.massSweepUri,
+                snapshot.sendspinSourceName,
             ) { status ->
                 _state.update { it.copy(status = status) }
             }
@@ -649,6 +679,11 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     busy = false,
                     status = unimplementedStatus(snapshot.sweepSource, message),
                     error = message,
+                    sendspinStatus = if (snapshot.sweepSource == SweepSource.Sendspin) {
+                        message
+                    } else {
+                        it.sendspinStatus
+                    },
                 )
             }
             restoreRemembered(player.id)
@@ -701,6 +736,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 snapshot.volume,
                 snapshot.sweepSource,
                 snapshot.massSweepUri,
+                snapshot.sendspinSourceName,
             ) { status ->
                 _state.update { it.copy(status = status) }
             }
@@ -753,6 +789,11 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     busy = false,
                     status = unimplementedStatus(snapshot.sweepSource, message),
                     error = message,
+                    sendspinStatus = if (snapshot.sweepSource == SweepSource.Sendspin) {
+                        message
+                    } else {
+                        it.sendspinStatus
+                    },
                 )
             }
         } finally {
@@ -953,6 +994,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         volume: Float,
         source: SweepSource = SweepSource.PhoneHttp,
         massUri: String = "",
+        sendspinSourceName: String = "Room EQ sweep",
         bands: List<PeqBand> = emptyList(),
         preampDb: Double = 0.0,
         onStatus: (String) -> Unit,
@@ -960,6 +1002,18 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("Allow microphone access before measuring")
+        }
+        if (source == SweepSource.Sendspin) {
+            if (bands.isNotEmpty() || preampDb != 0.0) {
+                throw IllegalStateException(
+                    "Refine needs the phone HTTP sweep source so the app can equalise the stimulus",
+                )
+            }
+            val sampleRate = preferredSampleRate(input)
+            val f2 = min(20_000.0, sampleRate * 0.45)
+            requireSendspinSampleRate(sampleRate)
+            val stimulus = SweepStimulus.generate(sampleRate = sampleRate, f2 = f2)
+            return playSendspin(player, input, volume, stimulus, sendspinSourceName, onStatus)
         }
         val advertiseHost = _state.value.sweepHost.trim().ifEmpty { null }
         val prepared = withContext(Dispatchers.IO) {
@@ -1054,6 +1108,100 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 PreparedSweep(phone.stimulus, phone.url, phone.server)
             }
         }
+    }
+
+    private suspend fun playSendspin(
+        player: PlayerSummary,
+        input: MicInput,
+        volume: Float,
+        stimulus: SweepStimulus,
+        sourceName: String,
+        onStatus: (String) -> Unit,
+    ): PlayedSweep {
+        val app = getApplication<Application>()
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            throw IllegalStateException("Allow microphone access before measuring")
+        }
+        val snapshot = _state.value
+        val token = snapshot.token.trim()
+        if (token.isEmpty()) {
+            throw IllegalStateException("Connect to Music Assistant before using the Sendspin source.")
+        }
+        val endpoint = parseEndpoint(snapshot.host, snapshot.port)
+        onStatus("Connecting the Sendspin source")
+        val clientId = sendspinClientId()
+        val uri = liveInputUri(client.sendspinInstanceId(), clientId)
+        val uplink = SendspinSourceClient()
+        var link: SendspinLink? = null
+        var started = false
+        val radio = holdRadio(app)
+        return try {
+            val opened = uplink.open(
+                endpoint = endpoint,
+                token = token,
+                clientId = clientId,
+                clientName = deviceName(),
+                sourceName = sourceName.trim().ifBlank { "Room EQ sweep" },
+                sampleRate = stimulus.sampleRate,
+                liveInputUri = uri,
+            )
+            link = opened
+            // The handshake runs before the microphone opens. The 8 s lead is
+            // unchanged: it covers play_media selecting the live input and the
+            // server's source start. It is not extended for the handshake.
+            opened.awaitReady()
+            _state.update { it.copy(sendspinStatus = opened.status) }
+            ContextCompat.startForegroundService(app, Intent(app, MeasurementService::class.java))
+            client.setVolume(player.id, volume.toInt())
+            try {
+                client.powerOn(player.id)
+            } catch (_: MusicAssistantException) {
+            }
+            onStatus("Recording. Playing the sweep on ${player.name}.")
+            val capture = coroutineScope {
+                val recording = async(Dispatchers.IO) {
+                    val leadMs = 8_000L
+                    val tailMs = 3_000L
+                    val duration = leadMs + (stimulus.durationSeconds * 1000.0).toLong() + tailMs
+                    mic.record(input.id, stimulus.sampleRate, duration)
+                }
+                try {
+                    kotlinx.coroutines.delay(400)
+                    opened.playAndStream(stimulus.sweep, pace = true) {
+                        client.playUrl(player.id, uri)
+                        started = true
+                    }
+                    recording.await()
+                } finally {
+                    mic.requestStop()
+                    recording.join()
+                }
+            }
+            if (capture.samples.size <= stimulus.sweep.size) {
+                throw IllegalStateException("The recording ended before the sweep finished")
+            }
+            PlayedSweep(stimulus, capture, null)
+        } catch (e: Exception) {
+            if (started) {
+                try {
+                    client.stop(player.id)
+                } catch (_: Exception) {
+                }
+            }
+            throw e
+        } finally {
+            link?.close()
+            uplink.close()
+            radio.release()
+        }
+    }
+
+    private fun sendspinClientId(): String {
+        val existing = prefs.getString("sendspin_client_id", null)
+        if (existing != null && isSendspinClientId(existing)) return existing
+        val id = newSendspinClientId()
+        prefs.edit().putString("sendspin_client_id", id).apply()
+        return id
     }
 
     private fun selectedInput(): MicInput? {
@@ -1184,11 +1332,7 @@ private fun requirePlayableSweep(source: SweepSource, massUri: String) {
         SweepSource.MassFile -> require(massUri.trim().isNotEmpty()) {
             "Enter the Music Assistant file URI for the sweep"
         }
-        SweepSource.Sendspin -> throw IllegalStateException(
-            "Sendspin is not implemented yet. " +
-                "The Sendspin sweep source is not wired. " +
-                "This phone is not a Sendspin server.",
-        )
+        SweepSource.Sendspin -> Unit
         SweepSource.PhoneHttp -> Unit
     }
 }

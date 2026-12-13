@@ -18,7 +18,9 @@ import java.util.concurrent.TimeUnit
  * path should be unguessable, because the socket has no further authentication.
  *
  * A Music Assistant-hosted file is played by URI and does not construct this
- * server. A Sendspin client uplink is not implemented here.
+ * server. A Sendspin 1.0 source client, which sends the sweep to Music
+ * Assistant instead of serving it here, lives in `audio.roomeq.sendspin`. That
+ * path does not open this server.
  */
 class SweepHttpServer(
     private val flac: ByteArray,

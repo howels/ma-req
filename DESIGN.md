@@ -94,7 +94,7 @@ Setup selects one of three sweep sources. The value is stored in the `roomeq` pr
 | --- | --- | --- |
 | This phone (HTTP) | `PhoneHttp` | Stereo FLAC from the phone's HTTP server. Music Assistant plays that URL. Sample rate follows the microphone, preferring 48 kHz. |
 | Music Assistant file | `MassFile` | A filesystem or library URI Music Assistant already indexes. The phone generates a 48 kHz stimulus for analysis only and does not start `SweepHttpServer`. |
-| Sendspin | `Sendspin` | A Sendspin client uplink to Music Assistant. The phone is not a Sendspin server. Not wired yet. Measurement stops with an error that names Sendspin. |
+| Sendspin | `Sendspin` | A Sendspin client uplink to Music Assistant. The phone is not a Sendspin server. See below. |
 
 ### Music Assistant-hosted file
 
@@ -104,7 +104,29 @@ When that source is selected, the phone generates the 12 second stimulus at 48 k
 
 The file must be that generated sweep: 12 seconds, 20 Hz to 20 kHz, 48 kHz, both channels identical, peak −3 dBFS. A different file makes the deconvolution wrong.
 
-`Sendspin` sends audio from the phone to Music Assistant (`source@v1` / live input). The phone stays a Sendspin client. That path is not implemented on this branch yet.
+### Sendspin client uplink
+
+Sendspin 1.0 `source@v1` is a client role. The phone connects to Music Assistant and sends the sweep upstream. Music Assistant plays that live input on the chosen player. The phone does not run a Sendspin server, and it does not advertise `player@v1`.
+
+The socket is the Music Assistant webserver route `ws://<host>:<api-port>/sendspin`, or `wss://` when the host was entered as TLS. The native Sendspin port is not used. The first text frame is `{"type":"auth","token":"<session token>"}`. After `auth_ok`, the client sends `client/init` (version 1, suite `25519_ChaChaPoly_SHA256`).
+
+The spec’s next step is the Noise handshake. This build does not complete it. The socket accepts `client/init` and then refuses every later frame, cleartext or binary, so application messages and PCM are not sent unencrypted. Measurement stops with a Setup status and does not open the HTTP sweep server.
+
+Once a transport presents decrypted messages, the session does the rest:
+
+1. `client/hello` lists only `source@v1`. `unpaired_access.enabled` is false, so the source stays inactive until Music Assistant pairs the phone and allows its audio input. The pair method offered is `pairing_psk`, with the token held by the operator.
+2. `server/activate` must include a `source@…` role. Without it the status stays inactive and no audio is sent.
+3. One `client/time` / `server/time` sample sets the clock offset. Drift stays 0, which matches `compute_server_time` while the filter is not yet applying drift. A full eight-message burst is not collected. The spec forbids the server from closing solely because a burst is short.
+4. `client/state` reports `available: true`, `signal: present`, and the source name from Setup. `set_name` is not offered.
+5. `player_queues/play_media` is called with `<sendspin-instance-id>://audio_source/<client-id>`. That is `create_uri(MediaType.AUDIO_SOURCE, instance_id, client_id)`. `play_media` selects the URI on the player; it does not enqueue it. The instance id comes from `config/providers`, preferring an id of `sendspin` when several Sendspin providers are enabled.
+6. On `server/command` with `source.command` `start`, the client sends `client-stream/start` (`codec` `pcm`, `channels` 2, `sample_rate` 16000, 44100, or 48000, `bit_depth` 16, no `codec_header`) and then binary source-audio chunks.
+7. Each chunk is type byte 12, an 8-byte big-endian server-clock timestamp in microseconds, then little-endian signed 16-bit stereo PCM. Both channels carry the sweep, peaked at −3 dBFS, in 20 ms pieces. The timestamp is the synthetic capture time of the first sample in the chunk. After the sweep the client sends `client-stream/end` for `source`. The server’s silence-hold covers the recording tail.
+
+The client id stored on the phone is 32 random bytes, base64url without padding (43 characters). It has the shape of a Sendspin static public key and is not a Curve25519 key. Replacing it with the real Noise identity has to keep that encoding or the server will treat the phone as a new client.
+
+The handshake runs before the microphone opens. The recording lead stays 8 seconds. That window is the time for `play_media` and the server’s `start`, and the wait for `start` is 7 seconds so it falls inside the lead.
+
+In-app iterative refine equalises the phone HTTP FLAC stimulus only. Refine with Sendspin or a Music Assistant file URI is rejected before playback.
 
 ## Modules
 

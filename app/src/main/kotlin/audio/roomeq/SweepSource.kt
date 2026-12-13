@@ -9,7 +9,7 @@ package audio.roomeq
  * a Sendspin server.
  *
  * The selected name is stored in the `roomeq` preferences under [PREF_KEY].
- * [PhoneHttp] is the default until Sendspin playback is proven.
+ * [PhoneHttp] is the default.
  */
 enum class SweepSource {
     Sendspin,
@@ -27,7 +27,8 @@ enum class SweepSource {
     val help: String
         get() = when (this) {
             Sendspin ->
-                "Client uplink to Music Assistant. This phone is not a Sendspin server. Not implemented yet."
+                "Client uplink to Music Assistant. Pair the phone as a Sendspin source " +
+                    "and allow its audio input. This build stops if the Noise handshake is required."
             MassFile ->
                 "Play a configured file URI on Music Assistant. The phone does not serve HTTP for that source."
             PhoneHttp ->
