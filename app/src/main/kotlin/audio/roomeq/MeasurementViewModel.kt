@@ -83,6 +83,7 @@ data class RoomEqUiState(
     val showMicChoices: Boolean = false,
     val bypassDsp: Boolean = false,
     val gentleBass: Boolean = false,
+    val sweepSource: SweepSource = SweepSource.DEFAULT,
     val busy: Boolean = false,
     val status: String = "",
     val error: String? = null,
@@ -148,6 +149,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             editingMicrophone = true,
             bypassDsp = prefs.getBoolean("bypass_dsp", false),
             gentleBass = prefs.getBoolean("gentle_bass", false),
+            sweepSource = SweepSourcePrefs.read { key, default -> prefs.getString(key, default) },
             calibrationLabel = calibrationLabel(calibration),
         )
         client.onReconnect = {
@@ -207,6 +209,13 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     fun setGentleBass(enabled: Boolean) {
         prefs.edit().putBoolean("gentle_bass", enabled).apply()
         _state.update { it.copy(gentleBass = enabled) }
+    }
+
+    fun setSweepSource(source: SweepSource) {
+        SweepSourcePrefs.write(source) { key, value ->
+            prefs.edit().putString(key, value).apply()
+        }
+        _state.update { it.copy(sweepSource = source, error = null) }
     }
 
     fun connect() {
@@ -425,7 +434,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 reviewNotes = emptyList(),
                 residual = null,
                 predictionError = null,
-                status = "Preparing the sweep",
+                status = sweepStatus("Preparing the sweep", snapshot.sweepSource),
             )
         }
         try {
@@ -437,7 +446,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     bypassed = true
                 }
             }
-            val session = playAndRecord(player, input, snapshot.volume) { status ->
+            val session = playAndRecord(player, input, snapshot.volume, snapshot.sweepSource) { status ->
                 _state.update { it.copy(status = status) }
             }
             server = session.server
@@ -463,7 +472,14 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(busy = false, status = "Measurement cancelled") }
             throw e
         } catch (e: Exception) {
-            _state.update { it.copy(busy = false, status = "", error = measurementError(e)) }
+            val message = measurementError(e)
+            _state.update {
+                it.copy(
+                    busy = false,
+                    status = unimplementedStatus(snapshot.sweepSource, message),
+                    error = message,
+                )
+            }
         } finally {
             if (played) {
                 try {
@@ -502,11 +518,11 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 reviewNotes = emptyList(),
                 residual = null,
                 predictionError = null,
-                status = "Preparing the review sweep",
+                status = sweepStatus("Preparing the review sweep", snapshot.sweepSource),
             )
         }
         try {
-            val session = playAndRecord(player, input, snapshot.volume) { status ->
+            val session = playAndRecord(player, input, snapshot.volume, snapshot.sweepSource) { status ->
                 _state.update { it.copy(status = status) }
             }
             server = session.server
@@ -552,7 +568,14 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(busy = false, status = "Review cancelled") }
             throw e
         } catch (e: Exception) {
-            _state.update { it.copy(busy = false, status = "", error = measurementError(e)) }
+            val message = measurementError(e)
+            _state.update {
+                it.copy(
+                    busy = false,
+                    status = unimplementedStatus(snapshot.sweepSource, message),
+                    error = message,
+                )
+            }
         } finally {
             if (played) {
                 try {
@@ -566,6 +589,23 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun playAndRecord(
+        player: PlayerSummary,
+        input: MicInput,
+        volume: Float,
+        sweepSource: SweepSource,
+        onStatus: (String) -> Unit,
+    ): PlayedSweep {
+        return when (sweepSource) {
+            SweepSource.PhoneHttp -> playPhoneHttp(player, input, volume, onStatus)
+            SweepSource.MassFile -> playMassFile(player)
+            SweepSource.Sendspin -> playSendspin(player)
+        }
+    }
+
+    /**
+     * Serves stereo FLAC from this phone and asks Music Assistant to play that URL.
+     */
+    private suspend fun playPhoneHttp(
         player: PlayerSummary,
         input: MicInput,
         volume: Float,
@@ -598,7 +638,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 client.powerOn(player.id)
             } catch (_: MusicAssistantException) {
             }
-            onStatus("Recording. Playing the sweep on ${player.name}.")
+            onStatus(sweepStatus("Recording. Playing the sweep on ${player.name}", SweepSource.PhoneHttp))
             val capture = coroutineScope {
                 val recording = async(Dispatchers.IO) {
                     val leadMs = 8_000L
@@ -632,6 +672,27 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
             radio.release()
         }
+    }
+
+    /**
+     * Music Assistant file URI playback. Not wired yet.
+     */
+    private fun playMassFile(player: PlayerSummary): Nothing {
+        throw IllegalStateException(
+            "Music Assistant file is not implemented yet. " +
+                "The MassFile sweep source is not wired, so ${player.name} cannot play a configured file URI.",
+        )
+    }
+
+    /**
+     * Sendspin client uplink to Music Assistant. This phone is not a Sendspin server. Not wired yet.
+     */
+    private fun playSendspin(player: PlayerSummary): Nothing {
+        throw IllegalStateException(
+            "Sendspin is not implemented yet. " +
+                "The Sendspin sweep source is not wired. ${player.name} would receive a client uplink to Music Assistant. " +
+                "This phone is not a Sendspin server.",
+        )
     }
 
     private fun selectedInput(): MicInput? {
@@ -707,6 +768,18 @@ private fun confirmSweepServed(port: Int, path: String) {
         }
     } finally {
         connection.disconnect()
+    }
+}
+
+private fun sweepStatus(action: String, source: SweepSource): String {
+    return "$action. Source: ${source.title}."
+}
+
+private fun unimplementedStatus(source: SweepSource, message: String): String {
+    return if (message.contains("not implemented yet", ignoreCase = true)) {
+        sweepStatus("Not implemented yet", source)
+    } else {
+        ""
     }
 }
 

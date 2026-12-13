@@ -4,6 +4,8 @@ The app measures a loudspeaker and the room together. Music Assistant plays a sw
 
 ## Signal path
 
+The steps below are the `PhoneHttp` sweep source. Setup can select Music Assistant file or Sendspin instead. Those two sources are not wired, and a measurement that uses them stops before this path runs.
+
 1. The phone generates a 12 second exponential sine sweep from 20 Hz to 20 kHz and encodes a stereo 16-bit FLAC peaking at −3 dBFS. Both channels carry the same sweep, so the pair is measured as one source. FLAC is lossless; Farina deconvolution still sees sample-accurate PCM after Music Assistant decodes the file.
 2. The phone serves that FLAC at `http://<phone>:<port>/sweep/<id>.flac` with `Content-Type: audio/flac`. The server listens on every interface and answers several downloads at once, because Music Assistant fetches the file more than once before it will play. The path is a fresh identifier for each measurement. The address in the URL is the phone's LAN address at the moment measurement starts.
 3. The app calls `player_queues/play_media` with that URL and `option` `replace`. The queue id is the player id.
@@ -60,14 +62,19 @@ The phone and the Music Assistant host must be on a LAN that allows the host to 
 
 Music Assistant may re-encode the FLAC, and the player may resample it. A constant delay does not move the frequency response. A process that changes the sweep, including a loudness control left on at the player, does. Separate left and right sweeps, absolute SPL, and writing the DSP config from the phone are not part of this version. The window includes the room. It is not an anechoic loudspeaker measurement.
 
-## Later: other sweep sources
+## Sweep source
 
-HTTP FLAC from the phone is the only sweep delivery path in this version. Two further sources are deferred:
+Setup selects one of three sweep sources. The value is stored in the `roomeq` preferences under `sweep_source`. The default is `PhoneHttp`.
 
-1. **Music Assistant-hosted file.** A pre-placed FLAC (or WAV) under a Local Files or SMB folder, played by URI, so Music Assistant never opens a TCP connection back to the phone.
-2. **Sendspin client uplink.** Sendspin 1.0 allows a paired **client** to send audio *to* the Music Assistant server (`source@v1` / live input / “audio input”) as well as receive audio from it. The phone stays a Sendspin client. It does not run a Sendspin server. The sweep would flow phone → Music Assistant → the chosen player. That path avoids inbound HTTP to the phone after a Wi-Fi roam.
+| Source | Stored value | What plays |
+| --- | --- | --- |
+| This phone (HTTP) | `PhoneHttp` | Stereo FLAC from the phone's HTTP server. Music Assistant plays that URL. |
+| Music Assistant file | `MassFile` | A configured file URI. Not wired yet. Measurement stops with an error that names MassFile. |
+| Sendspin | `Sendspin` | A Sendspin client uplink to Music Assistant. The phone is not a Sendspin server. Not wired yet. Measurement stops with an error that names Sendspin. |
 
-EQ targets beyond flat (Harman and B&K 5128 preference curves) are also deferred.
+`MassFile` does not open a TCP connection from Music Assistant back to the phone once it is wired: the file already sits on a Local Files or SMB folder. `Sendspin` sends audio from the phone to Music Assistant (`source@v1` / live input). The phone stays a Sendspin client.
+
+EQ targets beyond flat (Harman and B&K 5128 preference curves) are still deferred.
 
 ## Modules
 

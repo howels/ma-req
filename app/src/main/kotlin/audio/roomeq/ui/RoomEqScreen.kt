@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -58,6 +59,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import audio.roomeq.MeasurementViewModel
 import audio.roomeq.R
 import audio.roomeq.RoomEqUiState
+import audio.roomeq.SweepSource
 import audio.roomeq.export.shareApoPreset
 import audio.roomeq.measure.CalibrationMic
 import audio.roomeq.measure.Deviation
@@ -323,6 +325,7 @@ private fun SetupSummary(state: RoomEqUiState, onOpenSetup: () -> Unit) {
         Text(server, style = MaterialTheme.typography.bodyMedium)
         Text(player, style = MaterialTheme.typography.bodyMedium)
         Text(mic, style = MaterialTheme.typography.bodyMedium)
+        Text(state.sweepSource.title, style = MaterialTheme.typography.bodyMedium)
         if (!state.connected) {
             Button(
                 onClick = onOpenSetup,
@@ -497,6 +500,36 @@ private fun SetupTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+        }
+    }
+
+    HorizontalDivider()
+    SectionTitle("Sweep source")
+    SweepSource.entries.forEach { source ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectable(
+                    selected = source == state.sweepSource,
+                    enabled = !state.busy,
+                    onClick = { vm.setSweepSource(source) },
+                )
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(
+                selected = source == state.sweepSource,
+                onClick = null,
+                enabled = !state.busy,
+            )
+            Column(Modifier.padding(start = 8.dp)) {
+                Text(source.title)
+                Text(
+                    source.help,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
