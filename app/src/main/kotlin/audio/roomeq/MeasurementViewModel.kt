@@ -677,7 +677,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update {
                 it.copy(
                     busy = false,
-                    status = unimplementedStatus(snapshot.sweepSource, message),
+                    status = "",
                     error = message,
                     sendspinStatus = if (snapshot.sweepSource == SweepSource.Sendspin) {
                         message
@@ -787,7 +787,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update {
                 it.copy(
                     busy = false,
-                    status = unimplementedStatus(snapshot.sweepSource, message),
+                    status = "",
                     error = message,
                     sendspinStatus = if (snapshot.sweepSource == SweepSource.Sendspin) {
                         message
@@ -1339,14 +1339,6 @@ private fun requirePlayableSweep(source: SweepSource, massUri: String) {
 
 private fun sweepStatus(action: String, source: SweepSource): String {
     return "$action. Source: ${source.title}."
-}
-
-private fun unimplementedStatus(source: SweepSource, message: String): String {
-    return if (message.contains("not implemented yet", ignoreCase = true)) {
-        sweepStatus("Not implemented yet", source)
-    } else {
-        ""
-    }
 }
 
 private fun measurementError(error: Exception): String {
