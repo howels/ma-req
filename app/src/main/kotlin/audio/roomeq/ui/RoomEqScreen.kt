@@ -66,6 +66,7 @@ import audio.roomeq.RoomEqUiState
 import audio.roomeq.SweepSource
 import audio.roomeq.export.shareApoPreset
 import audio.roomeq.measure.CalibrationMic
+import audio.roomeq.measure.hasFactoryLookup
 import audio.roomeq.measure.EqTarget
 import audio.roomeq.measure.Deviation
 import audio.roomeq.measure.EqImmuneRegion
@@ -265,11 +266,25 @@ private fun MeasureTab(
     if (result != null) {
         FeatureSection(stringResource(R.string.section_response)) {
             Text(
-                "Desired is the ${state.target.title} target. Actual is the microphone measurement. Shading is the gap between them.",
+                "Desired is the ${state.target.title} target. Actual is the calibrated measurement. Mic cal is the error subtracted from the raw microphone. Shading is the gap between desired and actual.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            ResponsePlot(result.measured, result.target, result.predicted, state.review, state.immune)
+            if (state.calibrationLabel.isNotEmpty()) {
+                Text(
+                    state.calibrationLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            ResponsePlot(
+                measured = result.measured,
+                target = result.target,
+                predicted = result.predicted,
+                review = state.review,
+                immune = state.immune,
+                micCalibration = result.calibrationCurve,
+            )
             ImmuneNulls(state.immune)
             Text(
                 "Delay ${String.format(Locale.US, "%.2f", result.acousticDelaySeconds)} s. Impulse contrast ${String.format(Locale.US, "%.0f", result.impulseContrastDb)} dB. Preamp ${String.format(Locale.US, "%.2f", result.preampDb)} dB.",
@@ -655,13 +670,7 @@ private fun SetupTab(
     if (input != null && state.selectedMic != null && !state.editingMicrophone) {
         Text(input.name)
         Text(state.selectedMic!!.title)
-        if (state.calibrationLabel.isNotEmpty()) {
-            Text(
-                state.calibrationLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        FactoryCalibrationFields(state = state, vm = vm)
         TextButton(onClick = vm::editMicrophone, enabled = !state.busy) {
             Text(stringResource(R.string.change_microphone))
         }
@@ -695,7 +704,8 @@ private fun SetupTab(
                 vm = vm,
             )
         }
-        SecondaryOutlineButton(onClick = pickCalibration, enabled = !state.busy) {
+        FactoryCalibrationFields(state = state, vm = vm)
+        SecondaryOutlineButton(onClick = pickCalibration, enabled = !state.busy && !state.fetchingCalibration) {
             Text(if (state.calibrationLabel.isEmpty()) "Import calibration file" else state.calibrationLabel)
         }
         Text(
@@ -706,6 +716,42 @@ private fun SetupTab(
     }
     }
 
+}
+
+@Composable
+private fun FactoryCalibrationFields(
+    state: RoomEqUiState,
+    vm: MeasurementViewModel,
+) {
+    val mic = state.selectedMic ?: return
+    if (!mic.hasFactoryLookup()) return
+    OutlinedTextField(
+        value = state.micSerial,
+        onValueChange = vm::updateMicSerial,
+        label = { Text(stringResource(R.string.cal_serial)) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = !state.busy && !state.fetchingCalibration,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+    )
+    SecondaryOutlineButton(
+        onClick = vm::fetchFactoryCalibration,
+        enabled = !state.busy && !state.fetchingCalibration && state.micSerial.isNotBlank(),
+    ) {
+        Text(stringResource(R.string.cal_fetch))
+    }
+    if (state.calibrationLabel.isNotEmpty()) {
+        Text(
+            state.calibrationLabel,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Text(
+        stringResource(R.string.cal_serial_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

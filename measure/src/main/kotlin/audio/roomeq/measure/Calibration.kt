@@ -13,10 +13,17 @@ import kotlin.math.ln
  * applied. On Android that figure is not an SPL calibration for the iMM-6C
  * or the UMM-6, because the USB gain path is not the one Room EQ Wizard knows.
  */
+enum class CalibrationSource {
+    File,
+    Factory,
+}
+
 data class MicCalibration(
     val sensitivityDb: Double?,
     val serial: String?,
     val points: List<Pair<Double, Double>>,
+    val source: CalibrationSource = CalibrationSource.File,
+    val sourceLabel: String? = null,
 ) {
     fun adjustmentDb(hz: Double): Double {
         require(points.isNotEmpty())
@@ -46,14 +53,14 @@ data class MicCalibration(
             val body = text.removePrefix("\uFEFF")
             for (raw in body.lineSequence()) {
                 val line = raw.trim()
+                sensitivity.find(line)?.let { sensitivityDb = it.groupValues[1].toDouble() }
+                serialPattern.find(line)?.let { serial = it.groupValues[1] }
                 if (line.isEmpty() || line.startsWith("*") || line.startsWith("#")) {
                     if (sensitivityDb == null) {
                         starredSensitivity.find(line)?.let { sensitivityDb = it.groupValues[1].toDouble() }
                     }
                     continue
                 }
-                sensitivity.find(line)?.let { sensitivityDb = it.groupValues[1].toDouble() }
-                serialPattern.find(line)?.let { serial = it.groupValues[1] }
                 val parts = line.split(Regex("[\\s,]+")).filter { it.isNotEmpty() }
                 if (parts.size < 2) continue
                 val freq = parts[0].toDoubleOrNull() ?: continue
@@ -72,6 +79,10 @@ data class MicCalibration(
             return MicCalibration(sensitivityDb, serial, ordered)
         }
     }
+}
+
+fun MicCalibration.curveAt(frequenciesHz: List<Double>): List<SpectrumPoint> {
+    return frequenciesHz.map { hz -> SpectrumPoint(hz, adjustmentDb(hz)) }
 }
 
 private fun Double.isFiniteNumber(): Boolean = !isNaN() && !isInfinite()

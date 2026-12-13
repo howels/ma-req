@@ -3,6 +3,7 @@ package audio.roomeq.measure
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -146,6 +147,55 @@ class CalibrationMicTest {
     @Test
     fun imm6cIsNotClassifiedAsTheAnalogueImm6() {
         assertEquals(CalibrationMic.IMM_6C, identifyCalibrationMic("iMM-6C"))
+    }
+}
+
+class FactoryCalibrationTest {
+    @Test
+    fun namedMicrophonesHaveAManufacturerUrl() {
+        CalibrationMic.entries.filter { it != CalibrationMic.OTHER }.forEach { mic ->
+            assertTrue(mic.hasFactoryLookup())
+            assertNotNull(mic.factoryCalibrationUrl("7001000"))
+        }
+        assertEquals(null, CalibrationMic.OTHER.factoryCalibrationUrl("7001000"))
+    }
+
+    @Test
+    fun umikUrlIsMiniDspZeroDegree() {
+        assertEquals(
+            "https://www.minidsp.com/scripts/umikcal/umik.php/7001000.txt?download",
+            CalibrationMic.UMIK_1.factoryCalibrationUrl("UMIK-1 7001000"),
+        )
+        assertEquals(
+            "https://www.minidsp.com/scripts/umikcal/umik.php/7001000.txt?download",
+            CalibrationMic.UMIK_2.factoryCalibrationUrl("7001000"),
+        )
+    }
+
+    @Test
+    fun imm6cUsesTheDaytonImm6Lookup() {
+        assertEquals(
+            "https://support.daytonaudio.com/content/data/MicrophoneCalibrations/iMM-6/99-00192.txt",
+            CalibrationMic.IMM_6C.factoryCalibrationUrl("99-00192"),
+        )
+        assertEquals(
+            "https://support.daytonaudio.com/content/data/MicrophoneCalibrations/UMM-6/12345.txt",
+            CalibrationMic.UMM_6.factoryCalibrationUrl("12345"),
+        )
+    }
+
+    @Test
+    fun factoryHtmlIsRejected() {
+        assertThrows(IllegalArgumentException::class.java) {
+            requireFactoryCalibrationText("<html><p style=\"color:red;\">Unable to locate calibration data.</p></html>")
+        }
+    }
+
+    @Test
+    fun serialCommentIsParsed() {
+        val cal = MicCalibration.parse("# SERNO: 99-00192\n*1000Hz\t-37.4\n20.00\t-1.2\n1000.00\t0.0\n")
+        assertEquals("99-00192", cal.serial)
+        assertEquals(-1.2, cal.adjustmentDb(20.0), 0.05)
     }
 }
 

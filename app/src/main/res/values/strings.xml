@@ -26,6 +26,9 @@
     <string name="sweep_host_help">Address Music Assistant uses to download the sweep. Leave blank for this device’s LAN address. On an emulator, set the computer’s LAN address and run adb forward for port 18765.</string>
     <string name="auth_help">Token from Settings → Profile, or username and password. A filled token is preferred. The session token is stored encrypted; the password is not stored.</string>
     <string name="cal_help">Calibration file: frequency, adjustment in dB, optional phase. The adjustment is subtracted. Sensitivity is shown and not applied.</string>
+    <string name="cal_serial">Microphone serial</string>
+    <string name="cal_fetch">Fetch factory calibration</string>
+    <string name="cal_serial_help">Dayton and miniDSP issue a file per serial. Family averages are not used. iMM-6C uses the iMM-6 lookup. UMIK files are the 0-degree set (capsule toward the loudspeaker).</string>
     <string name="mass_file_uri">Music Assistant file URI</string>
     <string name="mass_file_help">Place a stereo 48 kHz FLAC or WAV under Local Files or SMB that Music Assistant indexes. Paste the URI Music Assistant uses, for example filesystem_local://RoomEQ/sweep_48k.flac. The file must match the sweep the app generates for analysis.</string>
     <string name="target_help">Relative to 1 kHz. Not an absolute sound-pressure level. The fitter and the review both use this curve.</string>

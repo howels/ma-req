@@ -1,19 +1,30 @@
 #!/bin/bash
-# Build with the immutable android-roomeq-dev image.
-# JDK, Android SDK, and Gradle are installed in that image.
-# Containers are created with --rm and discarded. The image stays.
+# Run Gradle in the persistent android-roomeq-dev container.
+# The container keeps the Gradle daemon and anything sdkmanager wrote under
+# ANDROID_HOME. It is created once and started again if it is stopped.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 image=android-roomeq-dev
+container=android-roomeq-dev
 
 if ! podman image exists "$image"; then
   echo "Building ${image} once (JDK, Android SDK, Gradle)." >&2
   podman build --target toolchain -t "$image" "$root"
 fi
 
-exec podman run --rm \
-  -v "$root:/workspace:Z" \
-  -w /workspace \
-  "$image" \
-  ./gradlew "$@"
+if podman container exists "$container"; then
+  running=$(podman inspect -f '{{.State.Running}}' "$container")
+  if [[ "$running" != true ]]; then
+    podman start "$container" >/dev/null
+  fi
+else
+  echo "Starting persistent ${container}." >&2
+  podman run -d --name "$container" \
+    -v "$root:/workspace:Z" \
+    -w /workspace \
+    "$image" \
+    sleep infinity >/dev/null
+fi
+
+exec podman exec -w /workspace "$container" ./gradlew "$@"

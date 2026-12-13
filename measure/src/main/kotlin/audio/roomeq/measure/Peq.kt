@@ -153,6 +153,8 @@ data class AnalysisResult(
     val bands: List<PeqBand>,
     val preampDb: Double,
     val warnings: List<String>,
+    /** Microphone error column at the same frequencies as [measured]. Empty when no calibration ran. */
+    val calibrationCurve: List<SpectrumPoint> = emptyList(),
 )
 
 private val qCandidates = doubleArrayOf(1.0, 1.41, 2.0, 2.83, 4.0, 5.66, 8.0)

@@ -64,7 +64,9 @@ The intended USB microphone is the Dayton Audio iMM-6C. The UMM-6, the analogue 
 
 Recording prefers the unprocessed source, and tries a stereo capture when the microphone does not offer mono. The iMM-6C presents one capsule on both channels, so a stereo capture is averaged.
 
-The calibration file is frequency, the microphone’s error in decibels, and an optional phase. The error is subtracted, which is how Room EQ Wizard treats the file. An iMM-6C file often begins with `*1000Hz` and a sensitivity figure. That line is stored for display and is not applied. Room EQ Wizard does not treat it as an SPL calibration for this microphone, and Android does not expose the gain law it uses for the UMM-6 either. Phase is ignored. For a UMIK-1 pointed at the loudspeaker, import the 90-degree file.
+Choosing a named microphone does not apply a family-average curve. Dayton and miniDSP issue a calibration file per serial. Setup downloads that file: Dayton from `support.daytonaudio.com` (`iMM-6` for the iMM-6 and iMM-6C, `UMM-6` for the UMM-6), miniDSP from the UMIK 0-degree lookup. The 0-degree UMIK file is the capsule pointed at the loudspeaker. The 90-degree file is not used. Importing a `.txt` is the same as a successful download. “Other calibrated microphone” still needs a file.
+
+The calibration file is frequency, the microphone’s error in decibels, and an optional phase. The error is subtracted, which is how Room EQ Wizard treats the file. An iMM-6C file often begins with `*1000Hz` and a sensitivity figure. That line is stored for display and is not applied. Room EQ Wizard does not treat it as an SPL calibration for this microphone, and Android does not expose the gain law it uses for the UMM-6 either. Phase is ignored.
 
 ## Music Assistant
 

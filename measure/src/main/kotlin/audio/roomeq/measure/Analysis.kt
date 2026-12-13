@@ -51,7 +51,7 @@ fun spectrumOf(
         warnings += "The impulse is weak. Raise the volume, or confirm that the sweep played and the microphone was selected."
     }
     if (calibration == null) {
-        warnings += "No microphone calibration is applied, so the curve includes the microphone response."
+        warnings += "No microphone calibration is applied, so the curve includes the microphone response. Fetch the factory file for this serial, or import a .txt."
     }
     if (acousticSamples < 0) {
         warnings += "The impulse arrived earlier than the sweep length. The capture may have missed the start of playback."
@@ -98,6 +98,7 @@ fun analyse(
         bands = bands,
         preampDb = preamp,
         warnings = warnings,
+        calibrationCurve = calibration?.curveAt(captured.measured.map { it.hz }).orEmpty(),
     )
 }
 

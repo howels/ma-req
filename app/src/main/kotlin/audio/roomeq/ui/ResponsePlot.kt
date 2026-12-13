@@ -45,11 +45,13 @@ private val Grid = Color(0xFF3E4643)
 private val DeviationFill = Color(0x33FF8F3F)
 private val ImmuneBand = Color(0x55E8782E)
 private val ImmuneLegend = Color(0xFFE8782E)
+private val MicCal = Color(0xFF8AA0C8)
 private val frequencyMarks = doubleArrayOf(20.0, 100.0, 1_000.0, 10_000.0, 20_000.0)
 
 /**
- * Log-frequency graph. Desired is the target. Actual is the microphone measurement.
- * Predicted and the post-EQ review are drawn when those curves exist.
+ * Log-frequency graph. Desired is the target. Actual is the calibrated measurement.
+ * Predicted and the post-EQ review are drawn when those curves exist. Mic cal is
+ * the error column that was subtracted from the raw microphone spectrum.
  */
 @Composable
 fun ResponsePlot(
@@ -58,6 +60,7 @@ fun ResponsePlot(
     predicted: List<SpectrumPoint>,
     review: List<SpectrumPoint> = emptyList(),
     immune: List<EqImmuneRegion> = emptyList(),
+    micCalibration: List<SpectrumPoint> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     if (measured.size < 2 || target.size < 2) return
@@ -82,7 +85,7 @@ fun ResponsePlot(
             val bottom = size.height - 28.dp.toPx()
             val minHz = measured.first().hz
             val maxHz = measured.last().hz
-            val values = (measured + target + predicted + review).map { it.db }
+            val values = (measured + target + predicted + review + micCalibration).map { it.db }
             var minDb = values.minOrNull() ?: -12.0
             var maxDb = values.maxOrNull() ?: 12.0
             if (maxDb - minDb < 12.0) {
@@ -145,6 +148,13 @@ fun ResponsePlot(
                 Desired,
                 style = Stroke(width = 2.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f))),
             )
+            if (micCalibration.size >= 2) {
+                drawPath(
+                    curve(micCalibration, ::xOf, ::yOf),
+                    MicCal,
+                    style = Stroke(width = 1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f))),
+                )
+            }
             drawPath(curve(measured, ::xOf, ::yOf), Actual, style = Stroke(width = 3f))
             if (review.size >= 2) {
                 drawPath(curve(review, ::xOf, ::yOf), Reviewed, style = Stroke(width = 2.5f))
@@ -158,6 +168,7 @@ fun ResponsePlot(
             LegendItem(Actual, "Actual")
             if (predicted.size >= 2) LegendItem(Predicted, "Predicted")
             if (review.size >= 2) LegendItem(Reviewed, "With EQ")
+            if (micCalibration.size >= 2) LegendItem(MicCal, "Mic cal", dashed = true)
             if (immune.isNotEmpty()) LegendItem(ImmuneLegend, "Null")
         }
     }

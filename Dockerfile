@@ -8,9 +8,9 @@
 # Build the toolchain image once and keep it:
 #   podman build -t android-roomeq-dev .
 #
-# JDK, Android SDK, and Gradle live in the image layers. Containers are
-# disposable (`podman run --rm`). Only the source tree is bind-mounted.
-#   docker/roomeq-gradle :measure:test :app:assembleDebug
+# JDK, Android SDK, and Gradle live in the image layers. Local builds use a
+# persistent container (`docker/roomeq-gradle`) so the Gradle daemon and
+# ANDROID_HOME stay across runs. Only the source tree is bind-mounted.
 #
 # One-shot package into the current directory:
 #   podman build --target export -o type=local,dest=. .
@@ -20,6 +20,9 @@ FROM docker.io/library/eclipse-temurin:21-jdk-jammy AS sdk
 ARG ANDROID_CMDTOOLS=11076708
 ARG ANDROID_PLATFORM=35
 ARG ANDROID_BUILD_TOOLS=35.0.0
+# AGP 8.7 still requests Build-Tools 34 for some tasks. Install it in the
+# image so a container run does not call sdkmanager.
+ARG ANDROID_BUILD_TOOLS_AGP=34.0.0
 
 ENV ANDROID_HOME=/opt/android-sdk \
     ANDROID_SDK_ROOT=/opt/android-sdk \
@@ -57,6 +60,7 @@ RUN sdkmanager --update \
     && sdkmanager \
         "platforms;android-${ANDROID_PLATFORM}" \
         "build-tools;${ANDROID_BUILD_TOOLS}" \
+        "build-tools;${ANDROID_BUILD_TOOLS_AGP}" \
         "platform-tools"
 
 COPY docker/entrypoint.sh /usr/local/bin/roomeq-entrypoint
@@ -92,7 +96,8 @@ RUN printf 'sdk.dir=%s\n' "${ANDROID_HOME}" > local.properties \
 FROM docker.io/library/busybox:1.36 AS export
 COPY --from=build /workspace/RoomEq-debug.apk /RoomEq-debug.apk
 
-# Default image: JDK, Android SDK, Gradle. Containers may be removed; keep this tag.
+# Default image: JDK, Android SDK, Gradle. Keep this tag. Local work uses
+# a long-lived container from it; do not discard that container between builds.
 FROM deps AS toolchain
 ENTRYPOINT ["/usr/local/bin/roomeq-entrypoint"]
-CMD ["bash"]
+CMD ["sleep", "infinity"]

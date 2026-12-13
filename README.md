@@ -12,11 +12,14 @@ The project needs JDK 17 or 21, and an Android SDK with platform 35.
 make
 ```
 
-That writes `RoomEq-debug.apk` in the repository root. With Podman on `PATH`, `make` builds (or reuses) the `android-roomeq-dev` image and runs Gradle inside it. Without Podman it calls `./gradlew` on the host.
+That writes `RoomEq-debug.apk` in the repository root. With Podman on `PATH`, `make` starts (or reuses) the persistent `android-roomeq-dev` container and runs Gradle there, leaving the daemon running. Without Podman it calls `./gradlew` on the host.
 
 ```bash
 make test          # :measure:test and :app:testDebugUnitTest
 make gradle-apk    # host Gradle only, even when Podman is installed
+make image         # rebuild the toolchain image and replace the container
+make dev-shell     # bash in the persistent container
+make dev-down      # remove the container; the image stays
 make clean
 ```
 
@@ -34,17 +37,14 @@ Debug APKs are signed with `keystore/debug.keystore` so Podman, host Gradle, and
 
 ### Podman
 
-`android-roomeq-dev` is the reusable master image. It holds Temurin JDK 21, Android SDK platform 35, and Gradle 8.11.1. Build it once and keep the tag. Each build starts a disposable container from that image (`podman run --rm`). Only the source tree is bind-mounted at `/workspace`. Tools are not reinstalled per build.
+`android-roomeq-dev` is the reusable master image. It holds Temurin JDK 21, Android SDK platform 35, Build-Tools 34 and 35, and Gradle 8.11.1. Build it once and keep the tag. Local Gradle runs in a persistent container of that name. The Gradle daemon and `ANDROID_HOME` stay in that container between `make` invocations. Only the source tree is bind-mounted at `/workspace`. `make image` rebuilds the image and replaces the container. `make dev-down` removes the container and leaves the image.
+
+Cursor and VS Code can attach the same Dockerfile through `.devcontainer/devcontainer.json`.
 
 ```bash
 podman build -t android-roomeq-dev .
 docker/roomeq-gradle :measure:test :app:assembleDebug
-```
-
-A shell from the same image:
-
-```bash
-podman run --rm -it -v "$PWD:/workspace:Z" -w /workspace android-roomeq-dev bash
+make dev-shell
 ```
 
 **One-shot package**: build target `export` and write `RoomEq-debug.apk` into the current directory. The image build runs the unit tests and `assembleDebug`.
@@ -65,7 +65,7 @@ An AVD named `roomeq_api35` can run the debug APK against `tools/mass_stub.py` o
 2. Install the debug build. Open the Setup tab. The app browses mDNS for `_mass._tcp` and lists Music Assistant servers on the LAN. If the announcement includes both a cluster pod address and a LAN address, the app picks the address on the same subnet as the phone. You can also enter the host and port `8095` by hand. Authenticate with a long-lived token from Settings → Profile, or with a username and password. Prefix the host with `https://` when Music Assistant is served with TLS. A plain address uses cleartext.
 3. Choose the player. Set the volume you want for the sweep.
 4. Connect the microphone. The iMM-6C is USB-C. If Android shows a generic USB audio name, choose Dayton Audio iMM-6C. A UMIK whose name contains the model is selected on its own.
-5. Import that microphone’s calibration `.txt`.
+5. Enter the serial printed on the microphone and fetch the factory `.txt`. iMM-6C uses Dayton’s iMM-6 lookup. UMIK files are the 0-degree set. You can still import a file by hand.
 6. Leave “Bypass DSP while measuring” on for the first sweep.
 7. Choose Flat, Harman, or B&K 5128 on Measure (relative to 1 kHz, not absolute SPL). By default the phone serves a FLAC sweep over HTTP. Setup can instead play a stereo 48 kHz file Music Assistant already indexes, or send the sweep as a Sendspin client uplink. Sendspin needs the phone paired as a Sendspin source. This build stops rather than falling back to HTTP when the Noise handshake is required.
 8. Import the APO preset into the player’s parametric EQ and leave it enabled.

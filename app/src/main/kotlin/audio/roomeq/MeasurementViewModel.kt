@@ -35,6 +35,7 @@ import audio.roomeq.measure.CalibrationMic
 import audio.roomeq.measure.Deviation
 import audio.roomeq.measure.EqImmuneRegion
 import audio.roomeq.measure.MASS_FILE_SAMPLE_RATE
+import audio.roomeq.measure.CalibrationSource
 import audio.roomeq.measure.MicCalibration
 import audio.roomeq.measure.PeqBand
 import audio.roomeq.measure.RefineStatus
@@ -51,6 +52,11 @@ import audio.roomeq.measure.deviationBetween
 import audio.roomeq.measure.deviationFromTarget
 import audio.roomeq.measure.equalizerApoPreset
 import audio.roomeq.measure.identifyCalibrationMic
+import audio.roomeq.cal.FactoryCalibrationClient
+import audio.roomeq.measure.curveAt
+import audio.roomeq.measure.factoryCalibrationUrl
+import audio.roomeq.measure.requireFactoryCalibrationText
+import audio.roomeq.measure.withSerialComment
 import audio.roomeq.measure.predictedSpectrum
 import audio.roomeq.measure.refineParametricEq
 import audio.roomeq.measure.resampleSpectrum
@@ -105,6 +111,8 @@ data class RoomEqUiState(
     val inputs: List<MicInput> = emptyList(),
     val selectedInputId: Int? = null,
     val calibrationLabel: String = "",
+    val micSerial: String = "",
+    val fetchingCalibration: Boolean = false,
     val selectedMic: CalibrationMic? = null,
     val detectedMic: CalibrationMic? = null,
     val showMicChoices: Boolean = false,
@@ -159,6 +167,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     private val mic = MicRecorder(app)
     private val discovery = MassDiscovery(app)
     private var calibration: MicCalibration? = null
+    private val factoryCalibration = FactoryCalibrationClient()
     private var measureJob: Job? = null
 
     private val _state = MutableStateFlow(RoomEqUiState())
@@ -201,6 +210,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             sweepSource = SweepSourcePrefs.read { key, default -> prefs.getString(key, default) },
             massSweepUri = prefs.getString(SweepSource.MASS_URI_PREF_KEY, "").orEmpty(),
             calibrationLabel = calibrationLabel(calibration),
+            micSerial = prefs.getString("mic_serial", "").orEmpty(),
             preset = remembered?.apoText.orEmpty(),
             presetName = if (remembered == null) "" else apoFileName(null),
             refineLabel = remembered?.let { presetLabel(it) }.orEmpty(),
@@ -475,6 +485,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 showMicChoices = false,
                 editingMicrophone = false,
                 error = null,
+                calibrationLabel = appliedCalibrationLabel(mic),
             )
         }
     }
@@ -483,12 +494,81 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         it.copy(showMicChoices = true, editingMicrophone = true)
     }
 
+    fun updateMicSerial(value: String) {
+        prefs.edit().putString("mic_serial", value).apply()
+        _state.update { it.copy(micSerial = value, error = null) }
+    }
+
+    fun fetchFactoryCalibration() {
+        val snapshot = _state.value
+        val mic = snapshot.selectedMic
+        if (mic == null || snapshot.fetchingCalibration || snapshot.busy) return
+        val url = try {
+            mic.factoryCalibrationUrl(snapshot.micSerial)
+        } catch (e: Exception) {
+            _state.update { it.copy(error = e.message ?: "Enter the microphone serial number") }
+            return
+        }
+        if (url == null) {
+            _state.update { it.copy(error = "This model has no manufacturer lookup. Import a .txt file.") }
+            return
+        }
+        _state.update { it.copy(fetchingCalibration = true, error = null, status = "Downloading factory calibration") }
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) { factoryCalibration.download(url) }
+                val body = requireFactoryCalibrationText(raw)
+                val stored = withSerialComment(body, snapshot.micSerial)
+                val parsedBody = MicCalibration.parse(stored)
+                val parsed = parsedBody.copy(
+                    source = CalibrationSource.Factory,
+                    serial = parsedBody.serial ?: snapshot.micSerial.trim(),
+                    sourceLabel = mic.title,
+                )
+                calibration = parsed
+                prefs.edit().putString("calibration", stored).apply()
+                _state.update {
+                    it.copy(
+                        fetchingCalibration = false,
+                        status = "",
+                        error = null,
+                        calibrationLabel = calibrationLabel(parsed),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        fetchingCalibration = false,
+                        status = "",
+                        error = e.message ?: "Could not download the factory calibration",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun calibrationFor(): MicCalibration? = calibration
+
+    private fun appliedCalibrationLabel(mic: CalibrationMic?): String {
+        return calibrationLabel(calibrationFor())
+    }
+
     fun loadCalibration(text: String) {
         try {
             val parsed = MicCalibration.parse(text)
             calibration = parsed
-            prefs.edit().putString("calibration", text).apply()
-            _state.update { it.copy(calibrationLabel = calibrationLabel(parsed), error = null) }
+            val serial = parsed.serial ?: _state.value.micSerial
+            prefs.edit()
+                .putString("calibration", withSerialComment(text, serial))
+                .putString("mic_serial", serial)
+                .apply()
+            _state.update {
+                it.copy(
+                    calibrationLabel = calibrationLabel(parsed),
+                    micSerial = serial,
+                    error = null,
+                )
+            }
         } catch (e: Exception) {
             _state.update { it.copy(error = e.message ?: "Could not read the calibration file") }
         }
@@ -646,7 +726,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(status = "Fitting the equaliser") }
             val options = analysisOptions(snapshot)
             val result = withContext(Dispatchers.Default) {
-                analyse(session.capture.samples, session.stimulus, calibration, options)
+                analyse(session.capture.samples, session.stimulus, calibrationFor(), options)
             }
             val notes = captureNotes(result.warnings, input, snapshot.selectedMic, session.capture.sourceName)
             val preset = equalizerApoPreset(result.bands, result.preampDb)
@@ -761,7 +841,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(status = "Comparing the equalised response") }
             val options = analysisOptions(snapshot)
             val captured = withContext(Dispatchers.Default) {
-                spectrumOf(session.capture.samples, session.stimulus, calibration, options)
+                spectrumOf(session.capture.samples, session.stimulus, calibrationFor(), options)
             }
             val residual = deviationFromTarget(
                 captured.measured,
@@ -871,7 +951,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(status = app.getString(R.string.refine_comparing)) }
             val options = analysisOptions(snapshot).copy(target = remembered.target)
             val captured = withContext(Dispatchers.Default) {
-                spectrumOf(session.capture.samples, session.stimulus, calibration, options)
+                spectrumOf(session.capture.samples, session.stimulus, calibrationFor(), options)
             }
             if (captured.impulseContrastDb < 20.0) {
                 val notes = captureNotes(captured.warnings, input, snapshot.selectedMic, session.capture.sourceName)
@@ -931,6 +1011,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             apoMemory.save(stored)
             val shownTarget = raw.map { SpectrumPoint(it.hz, options.target.dbAt(it.hz)) }
             val previous = if (snapshot.result != null && snapshot.resultPlayerId == player.id) snapshot.result else null
+            val calCurve = calibrationFor()?.curveAt(raw.map { it.hz }).orEmpty()
             val shown = if (previous != null) {
                 previous.copy(
                     measured = raw,
@@ -939,6 +1020,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     bands = bands,
                     preampDb = preamp,
                     warnings = previous.warnings + fitted.warnings,
+                    calibrationCurve = calCurve,
                 )
             } else {
                 AnalysisResult(
@@ -952,6 +1034,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     bands = bands,
                     preampDb = preamp,
                     warnings = captured.warnings + fitted.warnings,
+                    calibrationCurve = calCurve,
                 )
             }
             val notes = captureNotes(captured.warnings, input, snapshot.selectedMic, session.capture.sourceName)
@@ -1228,10 +1311,12 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     private fun RoomEqUiState.withDetectedMic(input: MicInput): RoomEqUiState {
         val detected = identifyCalibrationMic(input.productName)
         val saved = if (detected == null) savedMic(input.productName) else null
+        val mic = detected ?: saved
         return copy(
             detectedMic = detected,
-            selectedMic = detected ?: saved,
+            selectedMic = mic,
             showMicChoices = detected == null && saved == null,
+            calibrationLabel = appliedCalibrationLabel(mic),
         )
     }
 
@@ -1458,6 +1543,10 @@ private fun captureNotes(
 
 private fun calibrationLabel(calibration: MicCalibration?): String {
     if (calibration == null) return ""
+    if (calibration.source == CalibrationSource.Factory) {
+        val serial = calibration.serial?.let { " $it" }.orEmpty()
+        return "Factory${serial} (${calibration.sourceLabel ?: "manufacturer"})"
+    }
     val serial = calibration.serial?.let { " $it" }.orEmpty()
     val sensitivity = calibration.sensitivityDb?.let {
         ", sensitivity " + String.format(Locale.US, "%.1f dB", it)

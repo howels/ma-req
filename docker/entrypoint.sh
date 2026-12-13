@@ -1,7 +1,7 @@
 #!/bin/bash
-# Use tools from the immutable android-roomeq-dev image.
-# ANDROID_HOME, GRADLE_HOME, and GRADLE_USER_HOME live in the image.
-# Only /workspace is bind-mounted from the host.
+# Use tools from the android-roomeq-dev image.
+# ANDROID_HOME and GRADLE_USER_HOME live in the image and, in the persistent
+# container, in its writable layer. Only /workspace is bind-mounted.
 set -euo pipefail
 
 if [[ -d /workspace ]] && [[ -n "${ANDROID_HOME:-}" ]]; then
