@@ -7,7 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,13 +24,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -139,7 +139,7 @@ fun RoomEqScreen(vm: MeasurementViewModel = viewModel(
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 NavigationBarItem(
                     selected = tab == AppTab.Measure.ordinal,
                     onClick = { tab = AppTab.Measure.ordinal },
@@ -208,126 +208,112 @@ private fun MeasureTab(
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    if (state.status.isNotEmpty()) {
-        Text(state.status, style = MaterialTheme.typography.bodyMedium)
+    StatusBanner(state)
+
+    FeatureSection(stringResource(R.string.section_setup_summary)) {
+        SetupSummary(state = state, onOpenSetup = onOpenSetup)
     }
 
-    SetupSummary(state = state, onOpenSetup = onOpenSetup)
-
-    if (state.connected && state.selectedPlayerId != null) {
-        val player = state.players.firstOrNull { it.id == state.selectedPlayerId }
-        SectionTitle(player?.name ?: "Player")
-        Text("Volume ${state.volume.toInt()}")
-        Slider(
-            value = state.volume,
-            onValueChange = vm::updateVolume,
-            valueRange = 0f..100f,
-            enabled = !state.busy,
+    FeatureSection(stringResource(R.string.section_measurement)) {
+        if (state.connected && state.selectedPlayerId != null) {
+            val player = state.players.firstOrNull { it.id == state.selectedPlayerId }
+            Text(player?.name ?: stringResource(R.string.summary_player_missing))
+            Text("Volume ${state.volume.toInt()}")
+            Slider(
+                value = state.volume,
+                onValueChange = vm::updateVolume,
+                valueRange = 0f..100f,
+                enabled = !state.busy,
+            )
+        }
+        ToggleRow(
+            "Temporarily disable Music Assistant DSP (optional)",
+            state.bypassDsp,
+            !state.busy,
+            vm::setBypass,
         )
-    }
-
-    ToggleRow(
-        "Temporarily disable Music Assistant DSP (optional)",
-        state.bypassDsp,
-        !state.busy,
-        vm::setBypass,
-    )
-    TargetSelector(state.target, !state.busy, vm::setTarget)
-
-    val ready = state.connected && state.selectedPlayerId != null &&
-        state.selectedInputId != null && state.selectedMic != null
-    Button(
-        onClick = vm::measure,
-        enabled = !state.busy && ready,
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text(stringResource(R.string.measure)) }
-    if (!ready) {
-        Text(
-            stringResource(R.string.setup_required),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        TextButton(onClick = onOpenSetup) { Text(stringResource(R.string.open_setup)) }
-    }
-    if (state.busy) {
-        TextButton(onClick = vm::cancel) { Text("Cancel") }
+        TargetSelector(state.target, !state.busy, vm::setTarget)
+        if (state.sweepSource == SweepSource.Sendspin && state.sendspinStatus.isNotEmpty()) {
+            Text(
+                state.sendspinStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        val ready = state.connected && state.selectedPlayerId != null &&
+            state.selectedInputId != null && state.selectedMic != null
+        PrimaryButton(
+            onClick = vm::measure,
+            enabled = !state.busy && ready,
+        ) { Text(stringResource(R.string.measure)) }
+        if (!ready) {
+            Text(
+                stringResource(R.string.setup_required),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onOpenSetup) { Text(stringResource(R.string.open_setup)) }
+        }
+        if (state.busy) {
+            TextButton(onClick = vm::cancel) { Text("Cancel") }
+        }
     }
 
     val result = state.result
     if (result != null) {
-        HorizontalDivider()
-        SectionTitle("Response")
-        Text(
-            "Desired is the ${state.target.title} target. Actual is the microphone measurement. Shading is the gap between them.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        ResponsePlot(result.measured, result.target, result.predicted, state.review, state.immune)
-        ImmuneNulls(state.immune)
-        Text(
-            "Delay ${String.format(Locale.US, "%.2f", result.acousticDelaySeconds)} s. Impulse contrast ${String.format(Locale.US, "%.0f", result.impulseContrastDb)} dB. Preamp ${String.format(Locale.US, "%.2f", result.preampDb)} dB.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        state.notes.forEach { note ->
-            Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        }
-        SectionTitle("APO preset")
-        Text(stringResource(R.string.export_help))
-        if (result.bands.isEmpty()) {
-            Text(stringResource(R.string.export_empty), color = MaterialTheme.colorScheme.error)
-        }
-        result.bands.forEach { band ->
+        FeatureSection(stringResource(R.string.section_response)) {
             Text(
-                "${String.format(Locale.US, "%.1f", band.frequencyHz)} Hz    ${String.format(Locale.US, "%+.2f", band.gainDb)} dB    Q ${String.format(Locale.US, "%.3f", band.q)}",
+                "Desired is the ${state.target.title} target. Actual is the microphone measurement. Shading is the gap between them.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            ResponsePlot(result.measured, result.target, result.predicted, state.review, state.immune)
+            ImmuneNulls(state.immune)
+            Text(
+                "Delay ${String.format(Locale.US, "%.2f", result.acousticDelaySeconds)} s. Impulse contrast ${String.format(Locale.US, "%.0f", result.impulseContrastDb)} dB. Preamp ${String.format(Locale.US, "%.2f", result.preampDb)} dB.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            state.notes.forEach { note ->
+                Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
         }
-        SelectionContainer {
-            Text(state.preset, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-        }
-        Button(onClick = onSavePreset, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.export_apo))
-        }
-        OutlinedButton(onClick = onSharePreset, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.share_apo))
-        }
-        RefinePanel(state = state, vm = vm, showNulls = false)
-        OutlinedButton(
-            onClick = vm::review,
-            enabled = !state.busy,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(stringResource(R.string.review)) }
-        Text(
-            stringResource(R.string.review_help),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        PresetAndRefineSection(
+            state = state,
+            vm = vm,
+            showNulls = false,
+            onSavePreset = onSavePreset,
+            onSharePreset = onSharePreset,
         )
-        state.residual?.let { residual ->
-            Text("Remaining deviation from the target, ${bandLabel(residual)}: ${deviationLabel(residual)}.")
-        }
-        state.predictionError?.let { error ->
-            Text("Difference from the predicted curve, level aligned at 1 kHz: ${deviationLabel(error)}.")
-        }
-        state.reviewNotes.forEach { note ->
-            Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        FeatureSection(stringResource(R.string.section_review)) {
+            SecondaryOutlineButton(
+                onClick = vm::review,
+                enabled = !state.busy,
+            ) { Text(stringResource(R.string.review)) }
+            Text(
+                stringResource(R.string.review_help),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            state.residual?.let { residual ->
+                Text("Remaining deviation from the target, ${bandLabel(residual)}: ${deviationLabel(residual)}.")
+            }
+            state.predictionError?.let { error ->
+                Text("Difference from the predicted curve, level aligned at 1 kHz: ${deviationLabel(error)}.")
+            }
+            state.reviewNotes.forEach { note ->
+                Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
         }
     } else if (state.refineLabel.isNotEmpty()) {
-        HorizontalDivider()
-        if (state.preset.isNotEmpty()) {
-            SectionTitle("APO preset")
-            Text(stringResource(R.string.export_help))
-            SelectionContainer {
-                Text(state.preset, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-            }
-            Button(onClick = onSavePreset, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.export_apo))
-            }
-            OutlinedButton(onClick = onSharePreset, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.share_apo))
-            }
-        }
-        RefinePanel(state = state, vm = vm, showNulls = true)
+        PresetAndRefineSection(
+            state = state,
+            vm = vm,
+            showNulls = true,
+            onSavePreset = onSavePreset,
+            onSharePreset = onSharePreset,
+            exportOnlyIfPreset = true,
+        )
     }
 }
 
@@ -350,15 +336,13 @@ private fun RefinePanel(state: RoomEqUiState, vm: MeasurementViewModel, showNull
         Text(state.refineStatus)
     }
     val canRefine = !state.busy && !state.refineStopped && state.refineBandCount > 0
-    OutlinedButton(
+    SecondaryOutlineButton(
         onClick = vm::refine,
         enabled = canRefine,
-        modifier = Modifier.fillMaxWidth(),
     ) { Text(stringResource(R.string.refine)) }
-    OutlinedButton(
+    SecondaryOutlineButton(
         onClick = vm::acceptRefine,
         enabled = !state.busy && !state.refineStopped && state.refineLabel.isNotEmpty(),
-        modifier = Modifier.fillMaxWidth(),
     ) { Text(stringResource(R.string.refine_accept)) }
     Text(
         stringResource(R.string.refine_help),
@@ -374,12 +358,13 @@ private fun ImmuneNulls(regions: List<EqImmuneRegion>) {
         regions.forEach { region ->
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
+                color = MaterialTheme.colorScheme.primaryContainer,
             ) {
                 Text(
                     stringResource(R.string.refine_null_chip, hzLabel(region.fromHz), hzLabel(region.toHz)),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
         }
@@ -388,7 +373,7 @@ private fun ImmuneNulls(regions: List<EqImmuneRegion>) {
 
 @Composable
 private fun SetupSummary(state: RoomEqUiState, onOpenSetup: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val server = when {
             state.connected -> state.host.substringAfter("://") + ":" + state.port
             else -> stringResource(R.string.summary_server_missing)
@@ -401,21 +386,12 @@ private fun SetupSummary(state: RoomEqUiState, onOpenSetup: () -> Unit) {
             state.selectedMic != null -> state.selectedMic.title
             else -> stringResource(R.string.summary_mic_missing)
         }
-        Text(server, style = MaterialTheme.typography.bodyMedium)
-        Text(player, style = MaterialTheme.typography.bodyMedium)
-        Text(mic, style = MaterialTheme.typography.bodyMedium)
-        Text(state.sweepSource.title, style = MaterialTheme.typography.bodyMedium)
+        SummaryLine(stringResource(R.string.label_server), server)
+        SummaryLine(stringResource(R.string.label_player), player)
+        SummaryLine(stringResource(R.string.label_microphone), mic)
+        SummaryLine(stringResource(R.string.label_sweep), state.sweepSource.title)
         if (!state.connected) {
-            Button(
-                onClick = onOpenSetup,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.tertiary,
-                    contentColor = MaterialTheme.colorScheme.onTertiary,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.connect))
-            }
+            PrimaryButton(onClick = onOpenSetup) { Text(stringResource(R.string.connect)) }
         } else {
             TextButton(onClick = onOpenSetup) { Text(stringResource(R.string.open_setup)) }
         }
@@ -455,12 +431,9 @@ private fun SetupTab(
     pickCalibration: () -> Unit,
 ) {
     Text(stringResource(R.string.tab_setup), style = MaterialTheme.typography.headlineMedium)
-    state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    if (state.status.isNotEmpty()) {
-        Text(state.status, style = MaterialTheme.typography.bodyMedium)
-    }
+    StatusBanner(state)
 
-    SectionTitle("Music Assistant")
+    FeatureSection(stringResource(R.string.section_connection)) {
     if (state.connected && !state.editingConnection) {
         Text("${state.host}:${state.port}")
         if (state.serverVersion.isNotEmpty()) {
@@ -473,7 +446,6 @@ private fun SetupTab(
         TextButton(onClick = vm::editConnection, enabled = !state.busy) {
             Text(stringResource(R.string.change_server))
         }
-        SweepHostField(state = state, vm = vm, enabled = !state.busy)
     } else {
         Text(
             stringResource(R.string.host_help),
@@ -520,7 +492,6 @@ private fun SetupTab(
                 imeAction = ImeAction.Next,
             ),
         )
-        SweepHostField(state = state, vm = vm, enabled = !state.busy, keyboardHide = keyboardHide)
         Text(
             stringResource(R.string.auth_help),
             style = MaterialTheme.typography.bodySmall,
@@ -556,25 +527,20 @@ private fun SetupTab(
                 vm.connect()
             }),
         )
-        Button(
+        PrimaryButton(
             onClick = {
                 keyboardHide()
                 vm.connect()
             },
             enabled = !state.busy,
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.tertiary,
-                contentColor = MaterialTheme.colorScheme.onTertiary,
-            ),
         ) {
             Text(stringResource(R.string.connect))
         }
     }
+    }
 
     if (state.connected) {
-        HorizontalDivider()
-        SectionTitle("Player")
+        FeatureSection(stringResource(R.string.section_player)) {
         val selected = state.players.firstOrNull { it.id == state.selectedPlayerId }
         if (selected != null && !state.editingPlayer) {
             Text(selected.name)
@@ -607,10 +573,10 @@ private fun SetupTab(
                 }
             }
         }
+        }
     }
 
-    HorizontalDivider()
-    SectionTitle("Sweep source")
+    FeatureSection(stringResource(R.string.section_sweep)) {
     Text(
         stringResource(R.string.sweep_source_help),
         style = MaterialTheme.typography.bodySmall,
@@ -642,6 +608,9 @@ private fun SetupTab(
                 )
             }
         }
+    }
+    if (state.sweepSource == SweepSource.PhoneHttp) {
+        SweepHostField(state = state, vm = vm, enabled = !state.busy, keyboardHide = keyboardHide)
     }
     if (state.sweepSource == SweepSource.MassFile) {
         OutlinedTextField(
@@ -677,9 +646,9 @@ private fun SetupTab(
             )
         }
     }
+    }
 
-    HorizontalDivider()
-    SectionTitle("Microphone")
+    FeatureSection(stringResource(R.string.section_microphone)) {
     val input = state.inputs.firstOrNull { it.id == state.selectedInputId }
     if (input != null && state.selectedMic != null && !state.editingMicrophone) {
         Text(input.name)
@@ -724,7 +693,7 @@ private fun SetupTab(
                 vm = vm,
             )
         }
-        OutlinedButton(onClick = pickCalibration, enabled = !state.busy) {
+        SecondaryOutlineButton(onClick = pickCalibration, enabled = !state.busy) {
             Text(if (state.calibrationLabel.isEmpty()) "Import calibration file" else state.calibrationLabel)
         }
         Text(
@@ -732,6 +701,7 @@ private fun SetupTab(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
     }
 
 }
@@ -790,8 +760,128 @@ private fun MicrophoneChoice(
 }
 
 @Composable
-private fun SectionTitle(text: String) {
-    Text(text, style = MaterialTheme.typography.titleMedium)
+private fun StatusBanner(state: RoomEqUiState) {
+    state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (state.status.isNotEmpty()) {
+        Text(state.status, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun FeatureSection(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SummaryLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            label,
+            modifier = Modifier.padding(end = 12.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@Composable
+private fun PrimaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(),
+        content = content,
+    )
+}
+
+@Composable
+private fun SecondaryOutlineButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.fillMaxWidth(),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = MaterialTheme.colorScheme.primary,
+        ),
+        content = content,
+    )
+}
+
+@Composable
+private fun PresetAndRefineSection(
+    state: RoomEqUiState,
+    vm: MeasurementViewModel,
+    showNulls: Boolean,
+    onSavePreset: () -> Unit,
+    onSharePreset: () -> Unit,
+    exportOnlyIfPreset: Boolean = false,
+) {
+    val result = state.result
+    val showExport = !exportOnlyIfPreset || state.preset.isNotEmpty()
+    FeatureSection(stringResource(R.string.section_preset)) {
+        if (showExport) {
+            Text(stringResource(R.string.export_help))
+            if (result != null && result.bands.isEmpty()) {
+                Text(stringResource(R.string.export_empty), color = MaterialTheme.colorScheme.error)
+            }
+            result?.bands?.forEach { band ->
+                Text(
+                    "${String.format(Locale.US, "%.1f", band.frequencyHz)} Hz    ${String.format(Locale.US, "%+.2f", band.gainDb)} dB    Q ${String.format(Locale.US, "%.3f", band.q)}",
+                )
+            }
+            if (state.preset.isNotEmpty()) {
+                SelectionContainer {
+                    Text(state.preset, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            PrimaryButton(onClick = onSavePreset, enabled = state.preset.isNotEmpty()) {
+                Text(stringResource(R.string.export_apo))
+            }
+            SecondaryOutlineButton(onClick = onSharePreset, enabled = state.preset.isNotEmpty()) {
+                Text(stringResource(R.string.share_apo))
+            }
+        }
+        RefinePanel(state = state, vm = vm, showNulls = showNulls)
+    }
 }
 
 private fun bandLabel(deviation: Deviation): String {
@@ -835,7 +925,7 @@ private fun TargetSelector(
     enabled: Boolean,
     onSelect: (EqTarget) -> Unit,
 ) {
-    SectionTitle("Target")
+    Text("Target curve", style = MaterialTheme.typography.titleSmall)
     Text(
         stringResource(R.string.target_help),
         style = MaterialTheme.typography.bodySmall,

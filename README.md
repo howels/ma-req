@@ -9,10 +9,24 @@ The measurement design is in [DESIGN.md](DESIGN.md).
 The project needs JDK 17 or 21, and an Android SDK with platform 35.
 
 ```bash
+make
+```
+
+That writes `RoomEq-debug.apk` in the repository root. With Podman on `PATH`, `make` builds (or reuses) the `android-roomeq-dev` image and runs Gradle inside it. Without Podman it calls `./gradlew` on the host.
+
+```bash
+make test          # :measure:test and :app:testDebugUnitTest
+make gradle-apk    # host Gradle only, even when Podman is installed
+make clean
+```
+
+```bash
 export JAVA_HOME=/path/to/jdk-21
 echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 ./gradlew :measure:test :app:assembleDebug
 ```
+
+GitHub Actions runs the same tests and `assembleDebug` on every push and pull request, then uploads `RoomEq-debug.apk` as the `RoomEq-debug` artefact.
 
 `local.properties` is not part of the source tree.
 

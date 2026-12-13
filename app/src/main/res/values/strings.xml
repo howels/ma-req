@@ -50,4 +50,17 @@
     <string name="refine_stopped_hold">Refinement is stopped. Measure again to start a new preset.</string>
     <string name="sweep_source_help">Phone HTTP FLAC is the default. Sendspin sends the sweep to Music Assistant as a client. The phone is not a Sendspin server. Pair it and allow its audio input. This build stops if the Noise handshake is required, and does not fall back to HTTP.</string>
     <string name="sendspin_source_name">Source name</string>
+    <string name="section_setup_summary">Current setup</string>
+    <string name="section_measurement">Measurement</string>
+    <string name="section_response">Response</string>
+    <string name="section_preset">Preset and refine</string>
+    <string name="section_review">Review with EQ</string>
+    <string name="section_connection">Music Assistant</string>
+    <string name="section_player">Player</string>
+    <string name="section_sweep">Sweep source</string>
+    <string name="section_microphone">Microphone</string>
+    <string name="label_server">Server</string>
+    <string name="label_player">Player</string>
+    <string name="label_microphone">Microphone</string>
+    <string name="label_sweep">Sweep</string>
 </resources>

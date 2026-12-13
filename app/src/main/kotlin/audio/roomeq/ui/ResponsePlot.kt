@@ -37,14 +37,14 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
 
-private val Desired = Color(0xFFD7C4A3)
+private val Desired = RoomEqOrange
 private val Actual = Color(0xFFE6E1D6)
-private val Predicted = Color(0xFFE2B657)
+private val Predicted = Color(0xFFFFB074)
 private val Reviewed = Color(0xFF7EB8A2)
 private val Grid = Color(0xFF3E4643)
-private val DeviationFill = Color(0x33D7C4A3)
-private val ImmuneBand = Color(0x55B85C38)
-private val ImmuneLegend = Color(0xFFB85C38)
+private val DeviationFill = Color(0x33FF8F3F)
+private val ImmuneBand = Color(0x55E8782E)
+private val ImmuneLegend = Color(0xFFE8782E)
 private val frequencyMarks = doubleArrayOf(20.0, 100.0, 1_000.0, 10_000.0, 20_000.0)
 
 /**

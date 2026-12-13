@@ -12,9 +12,9 @@ package audio.roomeq
  * [PhoneHttp] is the default.
  */
 enum class SweepSource {
-    Sendspin,
-    MassFile,
     PhoneHttp,
+    MassFile,
+    Sendspin,
     ;
 
     val title: String
