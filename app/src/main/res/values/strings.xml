@@ -29,6 +29,9 @@
     <string name="mass_file_uri">Music Assistant file URI</string>
     <string name="mass_file_help">Place a stereo 48 kHz FLAC or WAV under Local Files or SMB that Music Assistant indexes. Paste the URI Music Assistant uses, for example filesystem_local://RoomEQ/sweep_48k.flac. The file must match the sweep the app generates for analysis.</string>
     <string name="target_help">Relative to 1 kHz. Not an absolute sound-pressure level. The fitter and the review both use this curve.</string>
+    <string name="fit_help">Band count is a ceiling for Music Assistant parametric EQ. Boost is a ceiling per band, not a fixed size. Cuts may still reach 12 dB. The preamp offsets any net boost.</string>
+    <string name="fit_bands">Bands: %1$d</string>
+    <string name="fit_boost">Max boost: %1$s dB</string>
     <string name="notification_measuring">Measuring the room</string>
     <string name="refine">Refine</string>
     <string name="refine_accept">Accept / stop refining</string>

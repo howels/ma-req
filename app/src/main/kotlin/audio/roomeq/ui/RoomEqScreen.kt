@@ -71,6 +71,7 @@ import audio.roomeq.measure.Deviation
 import audio.roomeq.measure.EqImmuneRegion
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private enum class AppTab { Measure, Setup }
 
@@ -233,6 +234,7 @@ private fun MeasureTab(
             vm::setBypass,
         )
         TargetSelector(state.target, !state.busy, vm::setTarget)
+        FitLimits(state = state, enabled = !state.busy, vm = vm)
         if (state.sweepSource == SweepSource.Sendspin && state.sendspinStatus.isNotEmpty()) {
             Text(
                 state.sendspinStatus,
@@ -956,6 +958,55 @@ private fun TargetSelector(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FitLimits(
+    state: RoomEqUiState,
+    enabled: Boolean,
+    vm: MeasurementViewModel,
+) {
+    Text("Equaliser fit", style = MaterialTheme.typography.titleSmall)
+    Text(
+        stringResource(R.string.fit_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(stringResource(R.string.fit_bands, state.maxBands))
+    Slider(
+        value = state.maxBands.toFloat(),
+        onValueChange = { vm.setMaxBands(it.roundToInt()) },
+        valueRange = 6f..24f,
+        steps = 17,
+        enabled = enabled,
+    )
+    Text(
+        stringResource(R.string.fit_boost, String.format(Locale.US, "%.0f", state.maxBoostDb)),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf(3f, 6f, 9f, 12f).forEach { boost ->
+            Row(
+                modifier = Modifier.selectable(
+                    selected = state.maxBoostDb == boost,
+                    enabled = enabled,
+                    role = Role.RadioButton,
+                    onClick = { vm.setMaxBoostDb(boost) },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = state.maxBoostDb == boost,
+                    onClick = null,
+                    enabled = enabled,
+                )
+                Text("${boost.toInt()}")
             }
         }
     }

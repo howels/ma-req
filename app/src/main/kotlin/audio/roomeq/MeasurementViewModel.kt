@@ -110,6 +110,8 @@ data class RoomEqUiState(
     val showMicChoices: Boolean = false,
     val bypassDsp: Boolean = false,
     val target: EqTarget = EqTarget.Flat,
+    val maxBands: Int = 16,
+    val maxBoostDb: Float = 9f,
     val sweepSource: SweepSource = SweepSource.DEFAULT,
     val massSweepUri: String = "",
     val busy: Boolean = false,
@@ -194,6 +196,8 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 prefs.getString("target_curve", null),
                 prefs.getBoolean("gentle_bass", false),
             ),
+            maxBands = prefs.getInt("fit_max_bands", 16).coerceIn(6, 24),
+            maxBoostDb = nearestBoostCeiling(prefs.getFloat("fit_max_boost_db", 9f)),
             sweepSource = SweepSourcePrefs.read { key, default -> prefs.getString(key, default) },
             massSweepUri = prefs.getString(SweepSource.MASS_URI_PREF_KEY, "").orEmpty(),
             calibrationLabel = calibrationLabel(calibration),
@@ -274,6 +278,18 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             .remove("gentle_bass")
             .apply()
         _state.update { it.copy(target = target) }
+    }
+
+    fun setMaxBands(value: Int) {
+        val bands = value.coerceIn(6, 24)
+        prefs.edit().putInt("fit_max_bands", bands).apply()
+        _state.update { it.copy(maxBands = bands) }
+    }
+
+    fun setMaxBoostDb(value: Float) {
+        val boost = nearestBoostCeiling(value)
+        prefs.edit().putFloat("fit_max_boost_db", boost).apply()
+        _state.update { it.copy(maxBoostDb = boost) }
     }
 
     fun setSweepSource(source: SweepSource) {
@@ -1401,7 +1417,15 @@ private data class PlayedSweep(
 private fun analysisOptions(snapshot: RoomEqUiState): AnalysisOptions {
     return AnalysisOptions(
         target = snapshot.target.curve,
+        maxBands = snapshot.maxBands,
+        maxBoostDb = snapshot.maxBoostDb.toDouble(),
     )
+}
+
+private val boostCeilings = floatArrayOf(3f, 6f, 9f, 12f)
+
+private fun nearestBoostCeiling(value: Float): Float {
+    return boostCeilings.minBy { kotlin.math.abs(it - value) }
 }
 
 private fun micPreferenceKey(productName: String): String {

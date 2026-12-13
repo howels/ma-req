@@ -143,6 +143,29 @@ class RefineTest {
     }
 
     @Test
+    fun aWideSpeakerHoleIsNotAnImmuneNull() {
+        val grid = logGrid(180, 40.0, 8_000.0)
+        val baseline = grid.map { hz ->
+            val db = if (hz < 250.0) -12.0 else 0.0
+            SpectrumPoint(hz, db)
+        }
+        val predicted = grid.map { hz ->
+            val db = if (hz < 250.0) -9.0 else 0.0
+            SpectrumPoint(hz, db)
+        }
+        val regions = detectEqImmuneRegions(
+            baseline = baseline,
+            predicted = predicted,
+            refined = baseline,
+            target = TargetCurve.Flat,
+            fromHz = 40.0,
+            toHz = 8_000.0,
+        )
+        assertTrue(regions.none { it.contains(80.0) }, "regions were $regions")
+        assertTrue(regions.none { it.contains(160.0) }, "regions were $regions")
+    }
+
+    @Test
     fun stopsWhenOnlyTheImmuneNotchRemains() {
         val sampleRate = 48_000
         val grid = logGrid(180, 40.0, 8_000.0)

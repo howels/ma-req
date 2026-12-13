@@ -69,11 +69,16 @@ fun targetCurveName(target: TargetCurve): String = when {
 
 data class RefineOptions(
     /** Predicted improvement that must be reached before a bin can be immune. */
-    val minPredictedImprovementDb: Double = 1.5,
+    val minPredictedImprovementDb: Double = 2.5,
     /** Observed improvement below this fraction of the prediction marks a bin. */
-    val responseFraction: Double = 0.35,
+    val responseFraction: Double = 0.15,
     /** Minimum width of a marked run, in octaves, unless the run is a deep notch. */
     val minOctaves: Double = 1.0 / 6.0,
+    /**
+     * A run wider than this is loudspeaker or room slope, not a modal null.
+     * Those bins stay in the residual so the fitter can still place bands.
+     */
+    val maxImmuneOctaves: Double = 1.0,
     /** Baseline this far below the target is a deep notch. */
     val deepNotchDb: Double = 8.0,
     /** Gain change or new band smaller than this is ignored. Matches the first-pass fitter. */
@@ -122,7 +127,9 @@ fun resampleSpectrum(source: List<SpectrumPoint>, frequenciesHz: List<Double>): 
  * below [RefineOptions.responseFraction] of that prediction. A deep notch that
  * is still about as deep is marked even when the predicted move was smaller.
  * Runs narrower than [RefineOptions.minOctaves] are dropped unless they contain
- * a deep notch. The range is padded by 1/24 octave so the marked bins sit inside it.
+ * a deep notch. Runs wider than [RefineOptions.maxImmuneOctaves] are dropped:
+ * that is a loudspeaker roll-off or a broad room dip, not a modal null.
+ * The range is padded by 1/24 octave so the marked bins sit inside it.
  */
 fun detectEqImmuneRegions(
     baseline: List<SpectrumPoint>,
@@ -191,7 +198,13 @@ fun detectEqImmuneRegions(
             sumPredicted += predImp[k]
             sumObserved += obsImp[k]
         }
-        if (width + 1e-9 >= options.minOctaves || deep) {
+        val keep = when {
+            width + 1e-9 >= options.maxImmuneOctaves -> false
+            width + 1e-9 >= options.minOctaves -> true
+            deep -> true
+            else -> false
+        }
+        if (keep) {
             val pad = 2.0.pow(1.0 / 24.0)
             regions += EqImmuneRegion(
                 fromHz = from / pad,

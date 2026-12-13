@@ -129,12 +129,13 @@ data class AnalysisOptions(
     val smoothingDenominator: Double = 6.0,
     val fitFromHz: Double = 50.0,
     val fitToHz: Double = 16_000.0,
-    val maxBands: Int = 8,
+    val maxBands: Int = 16,
     /** Fraction of the error each band tries to remove. */
     val strength: Double = 0.8,
-    val maxBoostDb: Double = 3.0,
+    /** Ceiling on a single peaking boost. Cuts may still reach [maxCutDb]. */
+    val maxBoostDb: Double = 9.0,
     val maxCutDb: Double = 12.0,
-    val stopDb: Double = 1.0,
+    val stopDb: Double = 0.75,
     val target: TargetCurve = TargetCurve.Flat,
     val referenceHz: Double = 1_000.0,
     val displayPoints: Int = 256,

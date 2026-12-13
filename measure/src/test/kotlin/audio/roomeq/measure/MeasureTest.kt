@@ -274,6 +274,23 @@ class PeqTest {
     }
 
     @Test
+    fun defaultFitPlacesMoreThanEightBandsAndBoostsAboveThreeDecibels() {
+        val dips = doubleArrayOf(80.0, 160.0, 320.0, 640.0, 1_250.0, 2_500.0, 5_000.0, 8_000.0, 12_000.0)
+        val points = List(256) { index ->
+            val hz = 50.0 * (16_000.0 / 50.0).pow(index / 255.0)
+            var db = 0.0
+            for (centre in dips) {
+                db += peakingMagnitudeDb(hz, 48_000.0, centre, 4.0, -8.0)
+            }
+            SpectrumPoint(hz, db)
+        }
+        val (bands, _) = fitParametricEq(points, 48_000)
+        assertTrue(bands.size > 8, "band count was ${bands.size}")
+        assertTrue(bands.any { it.gainDb > 3.0 }, "gains were ${bands.map { it.gainDb }}")
+        assertTrue(bands.any { abs(it.gainDb) < 3.0 }, "gains were ${bands.map { it.gainDb }}")
+    }
+
+    @Test
     fun presetMatchesTheMusicAssistantParametricEqExport() {
         val text = equalizerApoPreset(
             listOf(
