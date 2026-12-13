@@ -43,7 +43,7 @@ import audio.roomeq.measure.deviationFromTarget
 import audio.roomeq.measure.equalizerApoPreset
 import audio.roomeq.measure.identifyCalibrationMic
 import audio.roomeq.measure.spectrumOf
-import audio.roomeq.measure.stereoWav
+import audio.roomeq.measure.stereoFlac
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -574,15 +574,15 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         val sampleRate = preferredSampleRate(input)
         val f2 = min(20_000.0, sampleRate * 0.45)
         val stimulus = SweepStimulus.generate(sampleRate = sampleRate, f2 = f2)
-        val wav = stereoWav(stimulus.sweep, stimulus.sampleRate)
+        val flac = stereoFlac(stimulus.sweep, stimulus.sampleRate)
         val app = getApplication<Application>()
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("Allow microphone access before measuring")
         }
         val endpoint = sweepEndpoint(app)
-        val sweepPath = "/sweep/${java.util.UUID.randomUUID()}.wav"
+        val sweepPath = "/sweep/${java.util.UUID.randomUUID()}.flac"
         val server = SweepHttpServer(
-            wav = wav,
+            flac = flac,
             requestedPort = endpoint.preferredPort,
             bindAddress = endpoint.bindAddress,
             path = sweepPath,

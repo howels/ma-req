@@ -14,6 +14,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(libs.java.flac.encoder)
     testImplementation(libs.junit.jupiter)
 }
 

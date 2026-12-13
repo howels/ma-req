@@ -12,20 +12,27 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Serves one WAV at [path], including HTTP Range requests.
+ * Serves one FLAC body at [path], including HTTP Range requests.
  * Music Assistant probes the file with several connections at once, so each
  * accepted socket is handled on its own thread. Bind to every interface. The
  * path should be unguessable, because the socket has no further authentication.
+ *
+ * Later alternatives (not implemented here): a Music Assistant-hosted file URI,
+ * or a Sendspin 1.0 client uplink where the phone sends audio to the server
+ * as a client — the phone is not a Sendspin server.
  */
 class SweepHttpServer(
-    private val wav: ByteArray,
+    private val flac: ByteArray,
     requestedPort: Int = 0,
     bindAddress: InetAddress = InetAddress.getByName("0.0.0.0"),
-    private val path: String = "/sweep.wav",
+    private val path: String = "/sweep.flac",
 ) {
     init {
         require(path.startsWith("/") && ".." !in path && path.length <= 128) {
             "Sweep path is not valid"
+        }
+        require(isFlac(flac)) {
+            "Sweep HTTP body must be a FLAC stream (fLaC marker)"
         }
     }
 
@@ -125,29 +132,29 @@ class SweepHttpServer(
             writeStatus(client, 405, "Method Not Allowed", ByteArray(0), mapOf("Allow" to "GET, HEAD"))
             return
         }
-        val span = parseRange(range, wav.size)
+        val span = parseRange(range, flac.size)
         if (range != null && span == null) {
             writeStatus(
                 client,
                 416,
                 "Range Not Satisfiable",
                 ByteArray(0),
-                mapOf("Content-Range" to "bytes */${wav.size}"),
+                mapOf("Content-Range" to "bytes */${flac.size}"),
             )
             return
         }
         val start = span?.first ?: 0
-        val end = span?.last ?: (wav.size - 1)
-        val body = if (method == "HEAD") ByteArray(0) else wav.copyOfRange(start, end + 1)
+        val end = span?.last ?: (flac.size - 1)
+        val body = if (method == "HEAD") ByteArray(0) else flac.copyOfRange(start, end + 1)
         val headers = linkedMapOf(
-            "Content-Type" to "audio/wav",
+            "Content-Type" to "audio/flac",
             "Accept-Ranges" to "bytes",
             "Content-Length" to (end - start + 1).toString(),
             "Connection" to "close",
             "Cache-Control" to "no-store",
         )
         if (span != null) {
-            headers["Content-Range"] = "bytes $start-$end/${wav.size}"
+            headers["Content-Range"] = "bytes $start-$end/${flac.size}"
             writeStatus(client, 206, "Partial Content", body, headers)
         } else {
             writeStatus(client, 200, "OK", body, headers)

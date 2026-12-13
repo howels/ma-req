@@ -8,8 +8,10 @@ lifecycle = "2.8.7"
 activity = "1.9.3"
 core = "1.15.0"
 junit = "5.11.3"
+java-flac-encoder = "0.3.7"
 
 [libraries]
+java-flac-encoder = { module = "net.sourceforge.javaflacencoder:java-flac-encoder", version.ref = "java-flac-encoder" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
 compose-ui = { module = "androidx.compose.ui:ui" }
 compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }

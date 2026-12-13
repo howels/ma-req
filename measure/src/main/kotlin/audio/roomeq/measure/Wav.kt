@@ -4,9 +4,8 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Stereo 16-bit PCM WAV. Both channels carry the same samples, so a Music Assistant
- * player renders the sweep from the stereo pair as one source.
- * [peakDbfs] scales the file. −3 dBFS leaves a little headroom for the player.
+ * Stereo 16-bit PCM WAV (RIFF, audio format 1). Kept for unit tests and local
+ * inspection. Measurement serves FLAC over HTTP; see [stereoFlac].
  */
 fun stereoWav(samples: DoubleArray, sampleRate: Int, peakDbfs: Double = -3.0): ByteArray {
     require(sampleRate > 0 && samples.isNotEmpty())

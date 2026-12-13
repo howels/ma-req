@@ -251,35 +251,35 @@ class PeqTest {
     }
 }
 
-class WavServerTest {
+class FlacServerTest {
     @Test
-    fun wavHeaderCarriesRateAndStereo() {
-        val wav = stereoWav(DoubleArray(8) { 0.25 }, sampleRate = 48_000, peakDbfs = 0.0)
-        assertEquals(48_000, intLe(wav, 24))
-        assertEquals(2, shortLe(wav, 22))
-        assertEquals(16, shortLe(wav, 34))
-        assertEquals(8 * 2 * 2, intLe(wav, 40))
+    fun stereoFlacStartsWithMarker() {
+        val samples = DoubleArray(8_000) { 0.25 * kotlin.math.sin(it / 20.0) }
+        val flac = stereoFlac(samples, sampleRate = 8_000, peakDbfs = 0.0)
+        assertTrue(isFlac(flac))
+        assertTrue(flac.size > 4)
     }
 
     @Test
     fun serverHonoursAFullGetAndARange() {
-        val wav = stereoWav(doubleArrayOf(0.1, -0.2, 0.3, 0.0), sampleRate = 8_000)
-        val server = SweepHttpServer(wav)
+        val flac = stereoFlac(doubleArrayOf(0.1, -0.2, 0.3, 0.0), sampleRate = 8_000)
+        val server = SweepHttpServer(flac)
         server.start()
         try {
-            val url = URI("http://127.0.0.1:${server.port}/sweep.wav").toURL()
+            val url = URI("http://127.0.0.1:${server.port}/sweep.flac").toURL()
             val full = url.openConnection() as HttpURLConnection
             full.connectTimeout = 2_000
             full.readTimeout = 2_000
             assertEquals(200, full.responseCode)
-            assertArrayEquals(wav, full.inputStream.readBytes())
+            assertEquals("audio/flac", full.contentType.substringBefore(';').trim())
+            assertArrayEquals(flac, full.inputStream.readBytes())
 
             val range = url.openConnection() as HttpURLConnection
             range.setRequestProperty("Range", "bytes=4-7")
             range.connectTimeout = 2_000
             range.readTimeout = 2_000
             assertEquals(206, range.responseCode)
-            assertArrayEquals(wav.copyOfRange(4, 8), range.inputStream.readBytes())
+            assertArrayEquals(flac.copyOfRange(4, 8), range.inputStream.readBytes())
         } finally {
             server.stop()
         }
@@ -287,21 +287,21 @@ class WavServerTest {
 
     @Test
     fun serverServesOnlyTheConfiguredPath() {
-        val wav = stereoWav(doubleArrayOf(0.1), sampleRate = 8_000)
+        val flac = stereoFlac(doubleArrayOf(0.1), sampleRate = 8_000)
         val server = SweepHttpServer(
-            wav = wav,
+            flac = flac,
             bindAddress = InetAddress.getByName("127.0.0.1"),
-            path = "/sweep/9f3c.wav",
+            path = "/sweep/9f3c.flac",
         )
         server.start()
         try {
-            val hidden = URI("http://127.0.0.1:${server.port}/sweep/9f3c.wav").toURL()
+            val hidden = URI("http://127.0.0.1:${server.port}/sweep/9f3c.flac").toURL()
                 .openConnection() as HttpURLConnection
             hidden.connectTimeout = 2_000
             hidden.readTimeout = 2_000
             assertEquals(200, hidden.responseCode)
 
-            val other = URI("http://127.0.0.1:${server.port}/sweep.wav").toURL()
+            val other = URI("http://127.0.0.1:${server.port}/sweep.flac").toURL()
                 .openConnection() as HttpURLConnection
             other.connectTimeout = 2_000
             other.readTimeout = 2_000
@@ -313,14 +313,14 @@ class WavServerTest {
 
     @Test
     fun serverAnswersConcurrentGets() {
-        val wav = stereoWav(DoubleArray(4_000) { 0.2 }, sampleRate = 8_000)
-        val server = SweepHttpServer(wav, path = "/sweep/concurrent.wav")
+        val flac = stereoFlac(DoubleArray(4_000) { 0.2 }, sampleRate = 8_000)
+        val server = SweepHttpServer(flac, path = "/sweep/concurrent.flac")
         server.start()
         try {
             val pool = Executors.newFixedThreadPool(4)
             val results = (0 until 4).map {
                 pool.submit<ByteArray> {
-                    val connection = URI("http://127.0.0.1:${server.port}/sweep/concurrent.wav").toURL()
+                    val connection = URI("http://127.0.0.1:${server.port}/sweep/concurrent.flac").toURL()
                         .openConnection() as HttpURLConnection
                     connection.connectTimeout = 2_000
                     connection.readTimeout = 2_000
@@ -330,9 +330,16 @@ class WavServerTest {
             }
             pool.shutdown()
             assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS))
-            results.forEach { assertArrayEquals(wav, it.get()) }
+            results.forEach { assertArrayEquals(flac, it.get()) }
         } finally {
             server.stop()
+        }
+    }
+
+    @Test
+    fun serverRejectsNonFlacBody() {
+        assertThrows(IllegalArgumentException::class.java) {
+            SweepHttpServer(stereoWav(doubleArrayOf(0.1), sampleRate = 8_000))
         }
     }
 }
