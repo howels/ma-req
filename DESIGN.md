@@ -4,9 +4,9 @@ The app measures a loudspeaker and the room together. Music Assistant plays a sw
 
 ## Signal path
 
-1. The phone generates a 12 second exponential sine sweep from 20 Hz to 20 kHz and encodes a stereo 16-bit FLAC peaking at −3 dBFS. Both channels carry the same sweep, so the pair is measured as one source. FLAC is lossless; Farina deconvolution still sees sample-accurate PCM after Music Assistant decodes the file.
-2. The phone serves that FLAC at `http://<phone>:<port>/sweep/<id>.flac` with `Content-Type: audio/flac`. The server listens on every interface and answers several downloads at once, because Music Assistant fetches the file more than once before it will play. The path is a fresh identifier for each measurement. The address in the URL is the phone's LAN address at the moment measurement starts.
-3. The app calls `player_queues/play_media` with that URL and `option` `replace`. The queue id is the player id.
+1. The phone generates a 12 second exponential sine sweep from 20 Hz to 20 kHz. The phone HTTP source encodes it as a stereo 16-bit FLAC peaking at −3 dBFS. Both channels carry the same sweep, so the pair is measured as one source. FLAC is lossless; Farina deconvolution still sees sample-accurate PCM after Music Assistant decodes the file. The Music Assistant file source uses the generated sweep only for analysis.
+2. With the phone HTTP source, the phone serves that FLAC at `http://<phone>:<port>/sweep/<id>.flac` with `Content-Type: audio/flac`. The server listens on every interface and answers several downloads at once, because Music Assistant fetches the file more than once before it will play. The path is a fresh identifier for each measurement. The address in the URL is the phone's LAN address at the moment measurement starts. The Music Assistant file source does not serve this URL. It is described under Sweep sources.
+3. The app calls `player_queues/play_media` with the sweep URL, or with the Music Assistant file URI, and `option` `replace`. The queue id is the player id.
 4. Recording starts before playback. The capture is the sweep length, plus 8 seconds for Music Assistant to start, plus 3 seconds of decay.
 5. Convolution with the Farina inverse sweep produces the impulse response. The impulse peak absorbs the delay of Music Assistant, the player, and the room.
 6. A window from 2 ms before the peak to 500 ms after it is transformed, smoothed at one-sixth octave, and corrected by the microphone calibration. The curve is normalised to 0 dB at 1 kHz.
@@ -54,18 +54,29 @@ The Setup tab browses mDNS for `_mass._tcp` and lists matching Music Assistant s
 | Read DSP | `config/players/dsp/get` |
 | Write DSP | `config/players/dsp/save` |
 
-The phone and the Music Assistant host must be on a LAN that allows the host to open a TCP connection to the phone. A Wi-Fi roam that changes the phone's address drops the WebSocket. The next command opens it again, authenticates, and retries once. During a measurement the phone holds a Wi-Fi lock so the radio stays up while Music Assistant downloads the sweep. The session or long-lived token is encrypted with a key that stays in the Android Keystore. The account password is not stored. The username is kept in private preferences. A plaintext token from an older install is removed after the first successful connect.
+The phone HTTP source needs a LAN that allows the Music Assistant host to open a TCP connection to the phone. The Music Assistant file source does not. A Wi-Fi roam that changes the phone's address drops the WebSocket. The next command opens it again, authenticates, and retries once. During a measurement the phone holds a Wi-Fi lock so the radio stays up. On the phone HTTP source that keeps the sweep download reachable. The session or long-lived token is encrypted with a key that stays in the Android Keystore. The account password is not stored. The username is kept in private preferences. A plaintext token from an older install is removed after the first successful connect.
 
 ## Limits
 
 Music Assistant may re-encode the FLAC, and the player may resample it. A constant delay does not move the frequency response. A process that changes the sweep, including a loudness control left on at the player, does. Separate left and right sweeps, absolute SPL, and writing the DSP config from the phone are not part of this version. The window includes the room. It is not an anechoic loudspeaker measurement.
 
-## Later: other sweep sources
+## Sweep sources
 
-HTTP FLAC from the phone is the only sweep delivery path in this version. Two further sources are deferred:
+The default source is the phone HTTP server (`PhoneHttp`). Setup can switch to a file Music Assistant already indexes (`MassFile`). The choice is stored as `sweep_source`. The file URI is stored as `mass_sweep_uri`.
 
-1. **Music Assistant-hosted file.** A pre-placed FLAC (or WAV) under a Local Files or SMB folder, played by URI, so Music Assistant never opens a TCP connection back to the phone.
-2. **Sendspin client uplink.** Sendspin 1.0 allows a paired **client** to send audio *to* the Music Assistant server (`source@v1` / live input / “audio input”) as well as receive audio from it. The phone stays a Sendspin client. It does not run a Sendspin server. The sweep would flow phone → Music Assistant → the chosen player. That path avoids inbound HTTP to the phone after a Wi-Fi roam.
+### Phone HTTP
+
+The phone encodes the sweep as stereo FLAC, binds `SweepHttpServer`, and passes the `http://` URL to `player_queues/play_media`. The sample rate follows the microphone, preferring 48 kHz.
+
+### Music Assistant-hosted file
+
+Place a stereo 48 kHz FLAC or WAV of the same sweep under a Local Files or SMB folder that Music Assistant indexes. Paste the URI Music Assistant uses, for example `filesystem_local://RoomEQ/sweep_48k.flac`.
+
+When that source is selected, the phone generates the 12 second stimulus at 48 kHz and uses it only to analyse the recording. It does not encode a FLAC and it does not start `SweepHttpServer`. Recording starts, then `player_queues/play_media` receives the stored URI. A blank URI is rejected before playback. Music Assistant does not open a TCP connection to the phone to fetch the sweep.
+
+The file must be that generated sweep: 12 seconds, 20 Hz to 20 kHz, 48 kHz, both channels identical, peak −3 dBFS. A different file makes the deconvolution wrong.
+
+Sendspin client uplink remains deferred. Sendspin 1.0 allows a paired client to send audio to the Music Assistant server. The phone would stay a client. That path is not implemented.
 
 EQ targets beyond flat (Harman and B&K 5128 preference curves) are also deferred.
 

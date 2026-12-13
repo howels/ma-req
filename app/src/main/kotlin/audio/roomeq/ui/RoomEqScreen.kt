@@ -58,6 +58,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import audio.roomeq.MeasurementViewModel
 import audio.roomeq.R
 import audio.roomeq.RoomEqUiState
+import audio.roomeq.SweepSource
 import audio.roomeq.export.shareApoPreset
 import audio.roomeq.measure.CalibrationMic
 import audio.roomeq.measure.Deviation
@@ -556,6 +557,30 @@ private fun SetupTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+
+    HorizontalDivider()
+    SectionTitle("Sweep file")
+    ToggleRow(
+        stringResource(R.string.mass_file_enable),
+        state.sweepSource == SweepSource.MassFile,
+        !state.busy,
+        vm::setMassFileEnabled,
+    )
+    OutlinedTextField(
+        value = state.massSweepUri,
+        onValueChange = vm::updateMassSweepUri,
+        label = { Text(stringResource(R.string.mass_file_uri)) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = !state.busy,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { keyboardHide() }),
+    )
+    Text(
+        stringResource(R.string.mass_file_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

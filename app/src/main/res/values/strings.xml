@@ -24,5 +24,8 @@
     <string name="host_help">Use https:// for TLS. A plain address stays cleartext on the LAN.</string>
     <string name="auth_help">Token from Settings → Profile, or username and password. A filled token is preferred. The session token is stored encrypted; the password is not stored.</string>
     <string name="cal_help">Calibration file: frequency, adjustment in dB, optional phase. The adjustment is subtracted. Sensitivity is shown and not applied.</string>
+    <string name="mass_file_enable">Play a Music Assistant file</string>
+    <string name="mass_file_uri">Music Assistant file URI</string>
+    <string name="mass_file_help">Place a stereo 48 kHz FLAC or WAV under Local Files or SMB that Music Assistant indexes. Paste the URI Music Assistant uses, for example filesystem_local://RoomEQ/sweep_48k.flac. The file must be the same sweep the app generates. Turn this on to play that file instead of the sweep served by the phone.</string>
     <string name="notification_measuring">Measuring the room</string>
 </resources>

@@ -32,10 +32,13 @@ import audio.roomeq.measure.AnalysisOptions
 import audio.roomeq.measure.AnalysisResult
 import audio.roomeq.measure.CalibrationMic
 import audio.roomeq.measure.Deviation
+import audio.roomeq.measure.MASS_FILE_SAMPLE_RATE
 import audio.roomeq.measure.MicCalibration
 import audio.roomeq.measure.SpectrumPoint
 import audio.roomeq.measure.SweepHttpServer
+import audio.roomeq.measure.SweepPlay
 import audio.roomeq.measure.SweepStimulus
+import audio.roomeq.measure.sweepMediaToPlay
 import audio.roomeq.measure.TargetCurve
 import audio.roomeq.measure.analyse
 import audio.roomeq.measure.deviationBetween
@@ -83,6 +86,8 @@ data class RoomEqUiState(
     val showMicChoices: Boolean = false,
     val bypassDsp: Boolean = false,
     val gentleBass: Boolean = false,
+    val sweepSource: SweepSource = SweepSource.PhoneHttp,
+    val massSweepUri: String = "",
     val busy: Boolean = false,
     val status: String = "",
     val error: String? = null,
@@ -148,6 +153,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             editingMicrophone = true,
             bypassDsp = prefs.getBoolean("bypass_dsp", false),
             gentleBass = prefs.getBoolean("gentle_bass", false),
+            sweepSource = prefs.getString("sweep_source", null)
+                ?.let { runCatching { SweepSource.valueOf(it) }.getOrNull() }
+                ?: SweepSource.PhoneHttp,
+            massSweepUri = prefs.getString("mass_sweep_uri", "").orEmpty(),
             calibrationLabel = calibrationLabel(calibration),
         )
         client.onReconnect = {
@@ -207,6 +216,17 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     fun setGentleBass(enabled: Boolean) {
         prefs.edit().putBoolean("gentle_bass", enabled).apply()
         _state.update { it.copy(gentleBass = enabled) }
+    }
+
+    fun setMassFileEnabled(enabled: Boolean) {
+        val source = if (enabled) SweepSource.MassFile else SweepSource.PhoneHttp
+        prefs.edit().putString("sweep_source", source.name).apply()
+        _state.update { it.copy(sweepSource = source) }
+    }
+
+    fun updateMassSweepUri(value: String) {
+        prefs.edit().putString("mass_sweep_uri", value).apply()
+        _state.update { it.copy(massSweepUri = value, error = null) }
     }
 
     fun connect() {
@@ -429,6 +449,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         try {
+            requirePlayableSweep(snapshot.sweepSource, snapshot.massSweepUri)
             if (snapshot.bypassDsp) {
                 _state.update { it.copy(status = "Bypassing DSP") }
                 dspSnapshot = client.dspConfig(player.id)
@@ -437,7 +458,13 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     bypassed = true
                 }
             }
-            val session = playAndRecord(player, input, snapshot.volume) { status ->
+            val session = playAndRecord(
+                player,
+                input,
+                snapshot.volume,
+                snapshot.sweepSource,
+                snapshot.massSweepUri,
+            ) { status ->
                 _state.update { it.copy(status = status) }
             }
             server = session.server
@@ -506,7 +533,14 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         try {
-            val session = playAndRecord(player, input, snapshot.volume) { status ->
+            requirePlayableSweep(snapshot.sweepSource, snapshot.massSweepUri)
+            val session = playAndRecord(
+                player,
+                input,
+                snapshot.volume,
+                snapshot.sweepSource,
+                snapshot.massSweepUri,
+            ) { status ->
                 _state.update { it.copy(status = status) }
             }
             server = session.server
@@ -569,29 +603,20 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         player: PlayerSummary,
         input: MicInput,
         volume: Float,
+        source: SweepSource,
+        massUri: String,
         onStatus: (String) -> Unit,
     ): PlayedSweep {
-        val sampleRate = preferredSampleRate(input)
-        val f2 = min(20_000.0, sampleRate * 0.45)
-        val stimulus = SweepStimulus.generate(sampleRate = sampleRate, f2 = f2)
-        val flac = stereoFlac(stimulus.sweep, stimulus.sampleRate)
         val app = getApplication<Application>()
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("Allow microphone access before measuring")
         }
-        val endpoint = sweepEndpoint(app)
-        val sweepPath = "/sweep/${java.util.UUID.randomUUID()}.flac"
-        val server = SweepHttpServer(
-            flac = flac,
-            requestedPort = endpoint.preferredPort,
-            bindAddress = endpoint.bindAddress,
-            path = sweepPath,
-        ).also { it.start() }
-        val url = "http://${endpoint.urlHost}:${server.port}$sweepPath"
+        val prepared = withContext(Dispatchers.IO) {
+            prepareSweep(source, massUri, input, app)
+        }
         var started = false
         val radio = holdRadio(app)
         return try {
-            withContext(Dispatchers.IO) { confirmSweepServed(server.port, sweepPath) }
             ContextCompat.startForegroundService(app, Intent(app, MeasurementService::class.java))
             client.setVolume(player.id, volume.toInt())
             try {
@@ -603,12 +628,12 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 val recording = async(Dispatchers.IO) {
                     val leadMs = 8_000L
                     val tailMs = 3_000L
-                    val duration = leadMs + (stimulus.durationSeconds * 1000.0).toLong() + tailMs
-                    mic.record(input.id, stimulus.sampleRate, duration)
+                    val duration = leadMs + (prepared.stimulus.durationSeconds * 1000.0).toLong() + tailMs
+                    mic.record(input.id, prepared.stimulus.sampleRate, duration)
                 }
                 try {
                     kotlinx.coroutines.delay(400)
-                    client.playUrl(player.id, url)
+                    client.playUrl(player.id, prepared.media)
                     started = true
                     recording.await()
                 } finally {
@@ -616,10 +641,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     recording.join()
                 }
             }
-            if (capture.samples.size <= stimulus.sweep.size) {
+            if (capture.samples.size <= prepared.stimulus.sweep.size) {
                 throw IllegalStateException("The recording ended before the sweep finished")
             }
-            PlayedSweep(stimulus, capture, server)
+            PlayedSweep(prepared.stimulus, capture, prepared.server)
         } catch (e: Exception) {
             if (started) {
                 try {
@@ -627,10 +652,42 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (_: Exception) {
                 }
             }
-            server.stop()
+            prepared.server?.stop()
             throw e
         } finally {
             radio.release()
+        }
+    }
+
+    /**
+     * [SweepSource.MassFile] generates the 48 kHz stimulus for analysis and returns
+     * the library URI. [SweepHttpServer] is constructed only inside the phone HTTP callback.
+     */
+    private fun prepareSweep(
+        source: SweepSource,
+        massUri: String,
+        input: MicInput,
+        app: Application,
+    ): PreparedSweep {
+        val opened = sweepMediaToPlay(source.name, massUri) {
+            openPhoneSweep(input, app)
+        }
+        return when (opened) {
+            is SweepPlay.MassFile -> PreparedSweep(
+                stimulus = SweepStimulus.generate(sampleRate = MASS_FILE_SAMPLE_RATE),
+                media = opened.uri,
+                server = null,
+            )
+            is SweepPlay.PhoneHttp -> {
+                val phone = opened.opened
+                try {
+                    confirmSweepServed(phone.server.port, phone.path)
+                } catch (e: Exception) {
+                    phone.server.stop()
+                    throw e
+                }
+                PreparedSweep(phone.stimulus, phone.url, phone.server)
+            }
         }
     }
 
@@ -710,6 +767,16 @@ private fun confirmSweepServed(port: Int, path: String) {
     }
 }
 
+private fun requirePlayableSweep(source: SweepSource, massUri: String) {
+    when (source) {
+        SweepSource.MassFile -> require(massUri.trim().isNotEmpty()) {
+            "Enter the Music Assistant file URI for the sweep"
+        }
+        SweepSource.Sendspin -> throw IllegalStateException("Sendspin sweep playback is not available")
+        SweepSource.PhoneHttp -> Unit
+    }
+}
+
 private fun measurementError(error: Exception): String {
     val raw = error.message.orEmpty()
     return when {
@@ -724,10 +791,40 @@ private fun measurementError(error: Exception): String {
     }
 }
 
+private fun openPhoneSweep(input: MicInput, app: Application): OpenPhoneSweep {
+    val sampleRate = preferredSampleRate(input)
+    val f2 = min(20_000.0, sampleRate * 0.45)
+    val stimulus = SweepStimulus.generate(sampleRate = sampleRate, f2 = f2)
+    val flac = stereoFlac(stimulus.sweep, stimulus.sampleRate)
+    val endpoint = sweepEndpoint(app)
+    val path = "/sweep/${java.util.UUID.randomUUID()}.flac"
+    val server = SweepHttpServer(
+        flac = flac,
+        requestedPort = endpoint.preferredPort,
+        bindAddress = endpoint.bindAddress,
+        path = path,
+    ).also { it.start() }
+    val url = "http://${endpoint.urlHost}:${server.port}$path"
+    return OpenPhoneSweep(stimulus, server, url, path)
+}
+
+private data class OpenPhoneSweep(
+    val stimulus: SweepStimulus,
+    val server: SweepHttpServer,
+    val url: String,
+    val path: String,
+)
+
+private data class PreparedSweep(
+    val stimulus: SweepStimulus,
+    val media: String,
+    val server: SweepHttpServer?,
+)
+
 private data class PlayedSweep(
     val stimulus: SweepStimulus,
     val capture: Capture,
-    val server: SweepHttpServer,
+    val server: SweepHttpServer?,
 )
 
 private fun analysisOptions(snapshot: RoomEqUiState): AnalysisOptions {
