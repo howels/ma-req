@@ -149,6 +149,63 @@ class CalibrationMicTest {
     }
 }
 
+class TargetCurveTest {
+    @Test
+    fun flatIsZeroAtEveryFrequency() {
+        val flat = TargetCurve.Flat
+        assertEquals(0.0, flat.dbAt(40.0), 1e-9)
+        assertEquals(0.0, flat.dbAt(1_000.0), 1e-9)
+        assertEquals(0.0, flat.dbAt(10_000.0), 1e-9)
+    }
+
+    @Test
+    fun harmanLiftsBassBelowTheCornerAndFallsAtHighFrequencies() {
+        val harman = TargetCurve.Harman
+        assertTrue(harman.dbAt(harman.bassCornerHz / 2.0) > harman.dbAt(harman.bassCornerHz))
+        assertTrue(harman.dbAt(40.0) > harman.dbAt(1_000.0))
+        assertTrue(
+            harman.dbAt(10_000.0) < harman.dbAt(1_000.0),
+            "high-frequency level should fall",
+        )
+        assertEquals(6.6, harman.dbAt(harman.bassCornerHz / 2.0), 0.01)
+        assertEquals(0.0, harman.dbAt(harman.bassCornerHz), 0.01)
+        assertEquals(0.0, harman.dbAt(1_000.0), 0.01)
+        assertEquals(-2.4, harman.dbAt(harman.trebleCornerHz * 2.0), 0.01)
+        val halfOctaveBelow = harman.bassCornerHz / 2.0.pow(0.5)
+        assertEquals(3.3, harman.dbAt(halfOctaveBelow), 0.05)
+    }
+
+    @Test
+    fun bk5128LiftsBassAndCutsLessTrebleThanHarman() {
+        val bk = TargetCurve.Bk5128
+        assertTrue(bk.dbAt(bk.bassCornerHz / 2.0) > bk.dbAt(bk.bassCornerHz))
+        assertTrue(bk.dbAt(10_000.0) < 0.0)
+        assertTrue(bk.dbAt(10_000.0) > TargetCurve.Harman.dbAt(10_000.0))
+        assertEquals(6.4, bk.dbAt(bk.bassCornerHz / 2.0), 0.01)
+        assertEquals(-1.4, bk.dbAt(10_000.0), 0.01)
+        assertEquals(0.0, bk.dbAt(1_000.0), 0.01)
+    }
+
+    @Test
+    fun matchingHarmanCurveHasNoDeviation() {
+        val curve = listOf(40.0, 105.0, 1_000.0, 10_000.0).map { hz ->
+            SpectrumPoint(hz, TargetCurve.Harman.dbAt(hz))
+        }
+        val deviation = deviationFromTarget(curve, TargetCurve.Harman, 30.0, 12_000.0)
+        assertEquals(0.0, deviation.meanAbsDb, 0.01)
+        assertEquals(0.0, deviation.peakAbsDb, 0.01)
+    }
+
+    @Test
+    fun storedGentleBassMapsToHarmanUntilANameIsSaved() {
+        assertEquals(EqTarget.Harman, eqTargetFromPreferences(null, gentleBass = true))
+        assertEquals(EqTarget.Flat, eqTargetFromPreferences(null, gentleBass = false))
+        assertEquals(EqTarget.Bk5128, eqTargetFromPreferences("Bk5128", gentleBass = true))
+        assertEquals(EqTarget.Flat, eqTargetFromPreferences("no-such-curve", gentleBass = true))
+        assertEquals(EqTarget.Harman, eqTargetFromPreferences("  ", gentleBass = true))
+    }
+}
+
 class DeviationTest {
     @Test
     fun residualAgainstAFlatTargetReportsTheDip() {

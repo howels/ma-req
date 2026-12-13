@@ -27,6 +27,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -47,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,6 +62,7 @@ import audio.roomeq.R
 import audio.roomeq.RoomEqUiState
 import audio.roomeq.export.shareApoPreset
 import audio.roomeq.measure.CalibrationMic
+import audio.roomeq.measure.EqTarget
 import audio.roomeq.measure.Deviation
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -225,7 +228,7 @@ private fun MeasureTab(
         !state.busy,
         vm::setBypass,
     )
-    ToggleRow("Gentle bass shelf, +3 dB", state.gentleBass, !state.busy, vm::setGentleBass)
+    TargetSelector(state.target, !state.busy, vm::setTarget)
 
     val ready = state.connected && state.selectedPlayerId != null &&
         state.selectedInputId != null && state.selectedMic != null
@@ -251,7 +254,7 @@ private fun MeasureTab(
         HorizontalDivider()
         SectionTitle("Response")
         Text(
-            "Desired is the target. Actual is the microphone measurement. Shading is the gap between them.",
+            "Desired is the ${state.target.title} target. Actual is the microphone measurement. Shading is the gap between them.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -649,6 +652,48 @@ private fun readLimited(stream: java.io.InputStream, maxBytes: Int): ByteArray? 
         out.write(buffer, 0, read)
     }
     return out.toByteArray()
+}
+
+@Composable
+private fun TargetSelector(
+    selected: EqTarget,
+    enabled: Boolean,
+    onSelect: (EqTarget) -> Unit,
+) {
+    SectionTitle("Target")
+    Text(
+        stringResource(R.string.target_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    EqTarget.entries.forEach { target ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectable(
+                    selected = target == selected,
+                    enabled = enabled,
+                    role = Role.RadioButton,
+                    onClick = { onSelect(target) },
+                )
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(
+                selected = target == selected,
+                onClick = null,
+                enabled = enabled,
+            )
+            Column(modifier = Modifier.padding(start = 8.dp)) {
+                Text(target.title)
+                Text(
+                    target.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }
 
 @Composable

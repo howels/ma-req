@@ -36,7 +36,8 @@ import audio.roomeq.measure.MicCalibration
 import audio.roomeq.measure.SpectrumPoint
 import audio.roomeq.measure.SweepHttpServer
 import audio.roomeq.measure.SweepStimulus
-import audio.roomeq.measure.TargetCurve
+import audio.roomeq.measure.EqTarget
+import audio.roomeq.measure.eqTargetFromPreferences
 import audio.roomeq.measure.analyse
 import audio.roomeq.measure.deviationBetween
 import audio.roomeq.measure.deviationFromTarget
@@ -82,7 +83,7 @@ data class RoomEqUiState(
     val detectedMic: CalibrationMic? = null,
     val showMicChoices: Boolean = false,
     val bypassDsp: Boolean = false,
-    val gentleBass: Boolean = false,
+    val target: EqTarget = EqTarget.Flat,
     val busy: Boolean = false,
     val status: String = "",
     val error: String? = null,
@@ -147,7 +148,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             editingPlayer = savedPlayer == null,
             editingMicrophone = true,
             bypassDsp = prefs.getBoolean("bypass_dsp", false),
-            gentleBass = prefs.getBoolean("gentle_bass", false),
+            target = eqTargetFromPreferences(
+                prefs.getString("target_curve", null),
+                prefs.getBoolean("gentle_bass", false),
+            ),
             calibrationLabel = calibrationLabel(calibration),
         )
         client.onReconnect = {
@@ -204,9 +208,12 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(bypassDsp = enabled) }
     }
 
-    fun setGentleBass(enabled: Boolean) {
-        prefs.edit().putBoolean("gentle_bass", enabled).apply()
-        _state.update { it.copy(gentleBass = enabled) }
+    fun setTarget(target: EqTarget) {
+        prefs.edit()
+            .putString("target_curve", target.name)
+            .remove("gentle_bass")
+            .apply()
+        _state.update { it.copy(target = target) }
     }
 
     fun connect() {
@@ -732,7 +739,7 @@ private data class PlayedSweep(
 
 private fun analysisOptions(snapshot: RoomEqUiState): AnalysisOptions {
     return AnalysisOptions(
-        target = if (snapshot.gentleBass) TargetCurve.GentleBass else TargetCurve.Flat,
+        target = snapshot.target.curve,
     )
 }
 
