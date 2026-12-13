@@ -3,7 +3,7 @@ package audio.roomeq
 /**
  * Where the measurement sweep is played from.
  *
- * [PhoneHttp] is the current path: this phone serves stereo FLAC over HTTP.
+ * [PhoneHttp] serves stereo FLAC over HTTP from this phone.
  * [MassFile] plays a URI already available to Music Assistant.
  * [Sendspin] is a client uplink to Music Assistant. This phone does not run
  * a Sendspin server.
@@ -29,13 +29,14 @@ enum class SweepSource {
             Sendspin ->
                 "Client uplink to Music Assistant. This phone is not a Sendspin server. Not implemented yet."
             MassFile ->
-                "Play a configured file URI on Music Assistant. Not implemented yet."
+                "Play a configured file URI on Music Assistant. The phone does not serve HTTP for that source."
             PhoneHttp ->
                 "This phone serves the stereo FLAC sweep over HTTP."
         }
 
     companion object {
         const val PREF_KEY = "sweep_source"
+        const val MASS_URI_PREF_KEY = "mass_sweep_uri"
         val DEFAULT = PhoneHttp
 
         fun fromStored(value: String?): SweepSource {

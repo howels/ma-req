@@ -533,6 +533,23 @@ private fun SetupTab(
             }
         }
     }
+    if (state.sweepSource == SweepSource.MassFile) {
+        OutlinedTextField(
+            value = state.massSweepUri,
+            onValueChange = vm::updateMassSweepUri,
+            label = { Text(stringResource(R.string.mass_file_uri)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !state.busy,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { keyboardHide() }),
+        )
+        Text(
+            stringResource(R.string.mass_file_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 
     HorizontalDivider()
     SectionTitle("Microphone")
@@ -589,6 +606,7 @@ private fun SetupTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+
 }
 
 @Composable

@@ -373,6 +373,67 @@ class EndpointTest {
     }
 }
 
+class SweepPlaybackTest {
+    @Test
+    fun massFilePlaysTheLibraryUriAndDoesNotConstructThePhoneServer() {
+        var serverConstructions = 0
+        val play = sweepMediaToPlay(
+            source = "MassFile",
+            massUri = " filesystem_local://RoomEQ/sweep_48k.flac ",
+            phoneHttp = {
+                serverConstructions += 1
+                SweepHttpServer(byteArrayOf())
+            },
+        )
+        assertEquals(0, serverConstructions)
+        assertTrue(play is SweepPlay.MassFile)
+        assertEquals(
+            "filesystem_local://RoomEQ/sweep_48k.flac",
+            (play as SweepPlay.MassFile).uri,
+        )
+    }
+
+    @Test
+    fun blankMassFileUriIsRejectedBeforeThePhoneServer() {
+        var serverConstructions = 0
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            sweepMediaToPlay("MassFile", "  ") {
+                serverConstructions += 1
+                SweepHttpServer(byteArrayOf())
+            }
+        }
+        assertEquals(0, serverConstructions)
+        assertTrue(error.message!!.contains("URI"))
+    }
+
+    @Test
+    fun phoneHttpOpensTheCallbackOnce() {
+        var calls = 0
+        val play = sweepMediaToPlay("PhoneHttp", massUri = "") {
+            calls += 1
+            "http://192.0.2.10:18765/sweep/a.flac"
+        }
+        assertEquals(1, calls)
+        assertTrue(play is SweepPlay.PhoneHttp)
+        assertEquals(
+            "http://192.0.2.10:18765/sweep/a.flac",
+            (play as SweepPlay.PhoneHttp).opened,
+        )
+    }
+
+    @Test
+    fun sendspinDoesNotOpenThePhoneServer() {
+        var serverConstructions = 0
+        assertThrows(IllegalStateException::class.java) {
+            sweepMediaToPlay("Sendspin", "filesystem_local://RoomEQ/sweep_48k.flac") {
+                serverConstructions += 1
+                "http://192.0.2.10/sweep.flac"
+            }
+        }
+        assertEquals(0, serverConstructions)
+    }
+}
+
 private fun intLe(bytes: ByteArray, offset: Int): Int {
     return (bytes[offset].toInt() and 0xff) or
         ((bytes[offset + 1].toInt() and 0xff) shl 8) or
