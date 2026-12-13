@@ -28,6 +28,8 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 
 GitHub Actions runs the same tests and `assembleDebug` on every push and pull request, then uploads `RoomEq-debug.apk` as the `RoomEq-debug` artefact.
 
+Debug APKs are signed with `keystore/debug.keystore` so Podman, host Gradle, and CI produce the same signature. Android then replaces the installed app without wiping preferences. A build signed with a different key still requires uninstall first; that includes every APK produced before this keystore was pinned.
+
 `local.properties` is not part of the source tree.
 
 ### Podman
@@ -60,7 +62,7 @@ An AVD named `roomeq_api35` can run the debug APK against `tools/mass_stub.py` o
 ## Measure
 
 1. In Music Assistant, create a long-lived token under Settings → Profile.
-2. Install the debug build. Open the Setup tab. The app browses mDNS for `_mass._tcp` and lists Music Assistant servers on the LAN; you can also enter the host and port `8095` by hand. Authenticate with a long-lived token from Settings → Profile, or with a username and password. Prefix the host with `https://` when Music Assistant is served with TLS. A plain address uses cleartext.
+2. Install the debug build. Open the Setup tab. The app browses mDNS for `_mass._tcp` and lists Music Assistant servers on the LAN. If the announcement includes both a cluster pod address and a LAN address, the app picks the address on the same subnet as the phone. You can also enter the host and port `8095` by hand. Authenticate with a long-lived token from Settings → Profile, or with a username and password. Prefix the host with `https://` when Music Assistant is served with TLS. A plain address uses cleartext.
 3. Choose the player. Set the volume you want for the sweep.
 4. Connect the microphone. The iMM-6C is USB-C. If Android shows a generic USB audio name, choose Dayton Audio iMM-6C. A UMIK whose name contains the model is selected on its own.
 5. Import that microphone’s calibration `.txt`.

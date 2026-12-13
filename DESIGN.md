@@ -68,7 +68,7 @@ The calibration file is frequency, the microphone’s error in decibels, and an 
 
 ## Music Assistant
 
-The Setup tab browses mDNS for `_mass._tcp` and lists matching Music Assistant servers. Connect to `ws://<host>:8095/ws`, or `wss://` when the host is entered as `https://` or `wss://`. A bare address is not rewritten to TLS, and an https address is not rewritten to cleartext. The first message is the server info. Authentication is either `auth` with a long-lived token from Settings → Profile, or `auth/login` with username and password followed by `auth` with the returned session token. Server, player, and microphone details live on the Setup tab; the Measure tab keeps playback controls and the response graph.
+The Setup tab browses mDNS for `_mass._tcp` and lists matching Music Assistant servers. When the record carries several A addresses, or a TXT `base_url`, the app prefers an IPv4 on the same /24 as the phone. That avoids a Kubernetes pod CIDR such as k3s `10.42.0.0/16` when a LAN address is also advertised. Connect to `ws://<host>:8095/ws`, or `wss://` when the host is entered as `https://` or `wss://`. A bare address is not rewritten to TLS, and an https address is not rewritten to cleartext. The first message is the server info. Authentication is either `auth` with a long-lived token from Settings → Profile, or `auth/login` with username and password followed by `auth` with the returned session token. Server, player, and microphone details live on the Setup tab; the Measure tab keeps playback controls and the response graph.
 
 | Action | Command |
 | --- | --- |

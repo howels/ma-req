@@ -14,5 +14,7 @@ captures/
 .cxx/
 *.apk
 *.aab
+*.keystore
+!keystore/debug.keystore
 .DS_Store
 .env

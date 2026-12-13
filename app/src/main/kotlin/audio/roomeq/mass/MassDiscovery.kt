@@ -1,10 +1,12 @@
 package audio.roomeq.mass
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import java.net.Inet4Address
 
 data class DiscoveredMass(
     val name: String,
@@ -19,6 +21,7 @@ class MassDiscovery(context: Context) {
     private val app = context.applicationContext
     private val nsd = app.getSystemService(NsdManager::class.java)
     private val wifi = app.getSystemService(WifiManager::class.java)
+    private val connectivity = app.getSystemService(ConnectivityManager::class.java)
     private val found = LinkedHashMap<String, DiscoveredMass>()
     private var multicast: WifiManager.MulticastLock? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
@@ -82,7 +85,7 @@ class MassDiscovery(context: Context) {
     }
 
     private fun accept(info: NsdServiceInfo) {
-        val host = hostAddress(info) ?: return
+        val host = preferredMassHost(advertisedHosts(info), localIpv4(), txtMap(info)) ?: return
         val port = info.port
         if (port !in 1..65535) return
         val label = info.serviceName
@@ -99,14 +102,43 @@ class MassDiscovery(context: Context) {
         listener?.invoke(list)
     }
 
-    private fun hostAddress(info: NsdServiceInfo): String? {
+    private fun advertisedHosts(info: NsdServiceInfo): List<String> {
+        val hosts = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 34) {
-            val addresses = info.hostAddresses
-            val v4 = addresses.firstOrNull { it is java.net.Inet4Address }
-            return (v4 ?: addresses.firstOrNull())?.hostAddress
+            for (address in info.hostAddresses) {
+                address.hostAddress?.let { hosts += it }
+            }
         }
         @Suppress("DEPRECATION")
-        return info.host?.hostAddress
+        info.host?.hostAddress?.let { hosts += it }
+        return hosts
+    }
+
+    private fun txtMap(info: NsdServiceInfo): Map<String, String> {
+        val attributes = info.attributes ?: return emptyMap()
+        val out = linkedMapOf<String, String>()
+        for ((key, bytes) in attributes) {
+            if (bytes == null) continue
+            out[key] = bytes.toString(Charsets.UTF_8)
+        }
+        return out
+    }
+
+    private fun localIpv4(): List<String> {
+        val cm = connectivity ?: return emptyList()
+        @Suppress("DEPRECATION")
+        val networks = cm.allNetworks
+        val hosts = mutableListOf<String>()
+        for (network in networks) {
+            val links = cm.getLinkProperties(network) ?: continue
+            for (link in links.linkAddresses) {
+                val address = link.address
+                if (address is Inet4Address) {
+                    address.hostAddress?.let { hosts += it }
+                }
+            }
+        }
+        return hosts
     }
 
     companion object {
