@@ -51,7 +51,7 @@ An AVD named `roomeq_api35` can run the debug APK against `tools/mass_stub.py` o
 4. Connect the microphone. The iMM-6C is USB-C. If Android shows a generic USB audio name, choose Dayton Audio iMM-6C. A UMIK whose name contains the model is selected on its own.
 5. Import that microphone’s calibration `.txt`.
 6. Leave “Bypass DSP while measuring” on for the first sweep.
-7. Measure. By default the phone serves a FLAC sweep over HTTP. Setup can instead play a stereo 48 kHz file Music Assistant already indexes (paste its library URI). Sendspin uplink and Flat/Harman/B&K EQ targets are still to come.
+7. Choose Flat, Harman, or B&K 5128 on Measure (relative to 1 kHz, not absolute SPL). By default the phone serves a FLAC sweep over HTTP. Setup can instead play a stereo 48 kHz file Music Assistant already indexes. Sendspin uplink is still to come.
 8. Import the APO preset into the player’s parametric EQ and leave it enabled.
 9. Review with EQ applied. The sweep runs again with that EQ in the path. The result is the deviation that remains.
 

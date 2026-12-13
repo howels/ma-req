@@ -10,13 +10,27 @@ The app measures a loudspeaker and the room together. Music Assistant plays a sw
 4. Recording starts before playback. The capture is the sweep length, plus 8 seconds for Music Assistant to start, plus 3 seconds of decay.
 5. Convolution with the Farina inverse sweep produces the impulse response. The impulse peak absorbs the delay of Music Assistant, the player, and the room.
 6. A window from 2 ms before the peak to 500 ms after it is transformed, smoothed at one-sixth octave, and corrected by the microphone calibration. The curve is normalised to 0 dB at 1 kHz.
-7. A fitter places up to eight peaking bands. The preamp is the negative of any net boost, so the chain does not raise the peak level.
+7. A fitter places up to eight peaking bands against the selected target. The preamp is the negative of any net boost, so the chain does not raise the peak level.
 
 Measurement does not read or write Music Assistant DSP by default. It plays the sweep, records, and writes an APO file for manual import. An optional toggle temporarily disables the player DSP chain for the first sweep and restores it afterwards, so the sweep is the room and the loudspeaker alone. Leave that toggle off when the DSP API is unavailable or when EQ is already cleared on the player.
 
 ## Review
 
 After the preset is imported and the parametric EQ is enabled on the player, Review plays the same sweep with DSP left as the user set it. The app does not read the DSP config. The new spectrum is not fitted again. The app reports the mean and peak absolute difference from the target inside the fit band, and the difference from the predicted curve after removing the level offset at 1 kHz. The preamp is a level change, so it is not counted as tonal error.
+
+## Target curves
+
+The fitter and the review use the same relative target. Each curve is 0 dB at 1 kHz. None of them is an absolute sound-pressure calibration, and the microphone sensitivity figure is still not applied.
+
+A bass shelf is 0 dB at its corner and reaches its full gain one octave below that corner. A treble shelf is 0 dB at its corner and reaches its full gain one octave above. Gain follows log frequency between those points. These three curves set the broadband tilt to 0 dB per octave, so the band between the shelves stays at 0 dB. The ramps approximate the shelf filters cited below.
+
+| Target | Bass shelf | Treble shelf | Approximation |
+| --- | --- | --- | --- |
+| Flat | none | none | The normalised measurement. |
+| Harman | +6.6 dB, corner 105 Hz | -2.4 dB, corner 2.5 kHz | Olive, Welti, and McMullin, AES convention paper 8994 (2013). Listeners preferred an in-room loudspeaker response of about +6.6 dB below 105 Hz and -2.4 dB above 2.5 kHz. |
+| B&K 5128 | +6.4 dB, corner 125 Hz | -1.4 dB, corner 2.5 kHz | Olive, AES convention paper 10193 (2024). DFMod adds a +6.4 dB shelf at 125 Hz and a -1.4 dB shelf at 2.5 kHz to the B&K Type 5128 diffuse-field response. The diffuse-field ear-canal shape is omitted: this measurement is a free-field microphone, so that ear gain is not part of the loudspeaker target. The shelves are the preference offset, and they are smooth enough for the peaking fit. |
+
+An older install that had enabled the +3 dB bass shelf, and has not yet stored a named target, opens on Harman.
 
 ## APO preset
 
@@ -78,9 +92,9 @@ When that source is selected, the phone generates the 12 second stimulus at 48 k
 
 The file must be that generated sweep: 12 seconds, 20 Hz to 20 kHz, 48 kHz, both channels identical, peak −3 dBFS. A different file makes the deconvolution wrong.
 
-`Sendspin` sends audio from the phone to Music Assistant (`source@v1` / live input). The phone stays a Sendspin client. That path is not implemented.
+`Sendspin` sends audio from the phone to Music Assistant (`source@v1` / live input). The phone stays a Sendspin client. That path is not implemented on this branch yet.
 
-EQ targets beyond flat (Harman and B&K 5128 preference curves) are still deferred. Iterative in-app refine (EQ the stimulus on the phone and re-measure without importing into Music Assistant between passes) is in progress on a feature branch.
+Iterative in-app refine (filter the stimulus on the phone and re-measure without importing into Music Assistant between passes) lands separately.
 
 ## Modules
 

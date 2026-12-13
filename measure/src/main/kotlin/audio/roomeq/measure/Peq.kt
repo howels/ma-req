@@ -13,15 +13,22 @@ data class PeqBand(
 )
 
 /**
- * Relative target. 0 dB at [referenceHz].
- * [bassShelfDb] is reached one octave below [bassCornerHz] and is 0 at the corner.
- * [tiltDbPerOctave] is applied about the reference. A negative tilt falls toward high frequencies.
+ * Relative target. 0 dB at [referenceHz]. Not an absolute sound-pressure level.
+ *
+ * [bassShelfDb] is 0 at [bassCornerHz] and reaches its full value one octave
+ * below that corner. [trebleShelfDb] is 0 at [trebleCornerHz] and reaches its
+ * full value one octave above. [tiltDbPerOctave] is applied about the
+ * reference. A negative tilt falls toward high frequencies. The named curves
+ * use shelves and leave the tilt at 0, so the band between the shelves stays
+ * at 0 dB.
  */
 data class TargetCurve(
     val bassShelfDb: Double = 0.0,
     val bassCornerHz: Double = 120.0,
     val tiltDbPerOctave: Double = 0.0,
     val referenceHz: Double = 1_000.0,
+    val trebleShelfDb: Double = 0.0,
+    val trebleCornerHz: Double = 2_500.0,
 ) {
     fun dbAt(hz: Double): Double {
         val tilt = tiltDbPerOctave * log2(hz / referenceHz)
@@ -30,13 +37,89 @@ data class TargetCurve(
         } else {
             bassShelfDb * log2(bassCornerHz / hz).coerceAtMost(1.0)
         }
-        return tilt + bass
+        val treble = if (trebleShelfDb == 0.0 || hz <= trebleCornerHz) {
+            0.0
+        } else {
+            trebleShelfDb * log2(hz / trebleCornerHz).coerceAtMost(1.0)
+        }
+        return tilt + bass + treble
     }
 
     companion object {
         val Flat = TargetCurve()
-        val GentleBass = TargetCurve(bassShelfDb = 3.0, bassCornerHz = 120.0)
+
+        /**
+         * In-room loudspeaker preference. Olive, Welti, and McMullin, AES
+         * convention paper 8994 (2013): about +6.6 dB below 105 Hz and -2.4 dB
+         * above 2.5 kHz. Each shelf is a one-octave log ramp approximating the
+         * second-order shelf filters used in that experiment.
+         */
+        val Harman = TargetCurve(
+            bassShelfDb = 6.6,
+            bassCornerHz = 105.0,
+            trebleShelfDb = -2.4,
+            trebleCornerHz = 2_500.0,
+        )
+
+        /**
+         * Preference shelves from Olive's DFMod curve for the B&K Type 5128,
+         * AES convention paper 10193 (2024): +6.4 dB at 125 Hz and -1.4 dB at
+         * 2.5 kHz. The 5128 diffuse-field ear-canal response is omitted. A
+         * free-field room microphone is not equalised to an eardrum target.
+         * The shelves are the relative preference offset.
+         */
+        val Bk5128 = TargetCurve(
+            bassShelfDb = 6.4,
+            bassCornerHz = 125.0,
+            trebleShelfDb = -1.4,
+            trebleCornerHz = 2_500.0,
+        )
     }
+}
+
+/**
+ * Named target stored with the measurement and shown on the measure screen.
+ * A saved gentle-bass flag from an older build, with no named target, is read
+ * as [Harman] by [eqTargetFromPreferences].
+ */
+enum class EqTarget(
+    val title: String,
+    val detail: String,
+    val curve: TargetCurve,
+) {
+    Flat(
+        "Flat",
+        "0 dB at every frequency, relative to 1 kHz.",
+        TargetCurve.Flat,
+    ),
+    Harman(
+        "Harman",
+        "+6.6 dB below 105 Hz, -2.4 dB above 2.5 kHz.",
+        TargetCurve.Harman,
+    ),
+    Bk5128(
+        "B&K 5128",
+        "+6.4 dB below 125 Hz, -1.4 dB above 2.5 kHz.",
+        TargetCurve.Bk5128,
+    ),
+    ;
+
+    companion object {
+        fun fromStored(name: String?): EqTarget {
+            if (name.isNullOrBlank()) return Flat
+            return entries.firstOrNull { it.name == name } ?: Flat
+        }
+    }
+}
+
+/**
+ * Resolves the saved target. A stored name wins, including an unknown name,
+ * which becomes [EqTarget.Flat]. When no name is stored, the previous
+ * gentle-bass switch selects [EqTarget.Harman].
+ */
+fun eqTargetFromPreferences(storedName: String?, gentleBass: Boolean): EqTarget {
+    if (!storedName.isNullOrBlank()) return EqTarget.fromStored(storedName)
+    return if (gentleBass) EqTarget.Harman else EqTarget.Flat
 }
 
 data class AnalysisOptions(
