@@ -1,5 +1,7 @@
 Room EQ measures a listening room through a Music Assistant player and a calibrated USB microphone, then exports an Equalizer APO preset for that player’s parametric EQ.
 
+Music Assistant is free and open-source software. You run your own instance (or any reachable self-hosted server). In Setup, enter the host and API port, or pick a server discovered on the LAN. The app does not depend on a vendor cloud service.
+
 <b>Measure</b>
 • Connect to Music Assistant with a profile token or username and password
 • Play a logarithmic sine sweep on the chosen player
@@ -19,7 +21,7 @@ By default the app finishes player setup with the same Music Assistant login use
 Import a Room EQ Wizard–style .txt by hand (fully offline). Optionally tap Download factory calibration to fetch the file for your serial from support.daytonaudio.com (Dayton iMM-6 / UMM-6) or www.minidsp.com (UMIK 0-degree). That step is opt-in and contacts a non-free manufacturer site once; the app then stores the file for offline reuse and can export it to local storage. Manufacturer calibration files are copyrighted and are not redistributed with the app.
 
 <b>Requirements</b>
-• Music Assistant on the same network (or reachable over TLS)
+• A self-hosted Music Assistant instance on the same network (or reachable over TLS)
 • A USB measurement microphone for accurate results
 • Android 8.0 or later
 

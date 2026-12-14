@@ -32,6 +32,7 @@
     <string name="cal_serial_help">Dayton and miniDSP issue a file per serial. Family averages are not used. iMM-6C uses the iMM-6 lookup. UMIK files are the 0-degree set (capsule toward the loudspeaker).</string>
     <string name="cal_store_offline">Store for offline use</string>
     <string name="cal_export">Export calibration file</string>
+    <string name="demo_graph">Load example graph</string>
     <string name="cal_offline_ready">Stored offline for this serial. Measure works without contacting the manufacturer again.</string>
     <string name="mass_file_uri">Music Assistant file URI</string>
     <string name="mass_file_help">Place a stereo 48 kHz FLAC or WAV under Local Files or SMB that Music Assistant indexes. Paste the URI Music Assistant uses, for example filesystem_local://RoomEQ/sweep_48k.flac. The file must match the sweep the app generates for analysis.</string>

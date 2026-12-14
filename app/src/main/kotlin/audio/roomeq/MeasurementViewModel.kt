@@ -49,10 +49,12 @@ import audio.roomeq.measure.EqTarget
 import audio.roomeq.measure.eqTargetFromPreferences
 import audio.roomeq.measure.sweepMediaToPlay
 import audio.roomeq.measure.analyse
+import audio.roomeq.measure.demoAnalysisResult
 import audio.roomeq.measure.deviationBetween
 import audio.roomeq.measure.deviationFromTarget
 import audio.roomeq.measure.equalizerApoPreset
 import audio.roomeq.measure.identifyCalibrationMic
+import audio.roomeq.measure.targetCurveName
 import audio.roomeq.cal.CalibrationStore
 import audio.roomeq.cal.FactoryCalibrationClient
 import audio.roomeq.measure.curveAt
@@ -843,6 +845,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        if (snapshot.resultPlayerId == "demo") {
+            _state.update { it.copy(error = "Example graph is for screenshots only. Measure a real room before reviewing.") }
+            return
+        }
         val player = snapshot.players.firstOrNull { it.id == snapshot.selectedPlayerId }
         val input = snapshot.inputs.firstOrNull { it.id == snapshot.selectedInputId }
         val original = snapshot.result
@@ -917,6 +923,42 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun showError(message: String) = _state.update { it.copy(error = message) }
+
+    /**
+     * Seeds a synthetic response graph for store screenshots. Debug builds only
+     * (gated by the caller). Not a real measurement.
+     */
+    fun loadDemoGraph() {
+        val target = _state.value.target.let { current ->
+            if (current == EqTarget.Flat) EqTarget.Harman else current
+        }
+        val demo = demoAnalysisResult(target)
+        _state.update {
+            it.copy(
+                target = target,
+                result = demo,
+                // Bands stay on the plot for screenshots; omit APO text so Export/Share stay off.
+                preset = "",
+                presetName = "",
+                notes = listOf("Example graph for screenshots (not a real measurement)."),
+                review = emptyList(),
+                reviewNotes = emptyList(),
+                residual = null,
+                predictionError = null,
+                refineLabel = "",
+                refineTarget = targetCurveName(target.curve),
+                refineStopped = false,
+                refineBandCount = demo.bands.size,
+                immune = emptyList(),
+                achievable = null,
+                refineStatus = "",
+                resultPlayerId = "demo",
+                status = "",
+                error = null,
+                busy = false,
+            )
+        }
+    }
 
     private suspend fun runMeasurement(
         player: PlayerSummary,

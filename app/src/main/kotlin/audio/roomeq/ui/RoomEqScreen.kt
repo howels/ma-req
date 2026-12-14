@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import audio.roomeq.BuildConfig
 import audio.roomeq.MeasurementViewModel
 import audio.roomeq.R
 import audio.roomeq.RoomEqUiState
@@ -81,11 +82,13 @@ import kotlin.math.roundToInt
 private enum class AppTab { Measure, Setup }
 
 @Composable
-fun RoomEqScreen(vm: MeasurementViewModel = viewModel(
-    factory = ViewModelProvider.AndroidViewModelFactory.getInstance(
-        LocalContext.current.applicationContext as Application,
+fun RoomEqScreen(
+    vm: MeasurementViewModel = viewModel(
+        factory = ViewModelProvider.AndroidViewModelFactory.getInstance(
+            LocalContext.current.applicationContext as Application,
+        ),
     ),
-)) {
+) {
     val state by vm.state.collectAsState()
     val context = LocalContext.current
     val view = LocalView.current
@@ -272,6 +275,14 @@ private fun MeasureTab(
             onClick = vm::measure,
             enabled = !state.busy && !state.fetchingCalibration && ready,
         ) { Text(stringResource(R.string.measure)) }
+        if (BuildConfig.DEBUG) {
+            TextButton(
+                onClick = vm::loadDemoGraph,
+                enabled = !state.busy,
+            ) {
+                Text(stringResource(R.string.demo_graph))
+            }
+        }
         if (!ready) {
             Text(
                 stringResource(R.string.setup_required),
@@ -328,7 +339,7 @@ private fun MeasureTab(
         FeatureSection(stringResource(R.string.section_review)) {
             SecondaryOutlineButton(
                 onClick = vm::review,
-                enabled = !state.busy,
+                enabled = !state.busy && state.resultPlayerId != "demo",
             ) { Text(stringResource(R.string.review)) }
             Text(
                 stringResource(R.string.review_help),
