@@ -3,7 +3,6 @@ package audio.roomeq.sendspin
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
-import java.util.Base64
 
 /**
  * Sendspin 1.0 messages for a client that implements only `source@v1`.
@@ -13,25 +12,32 @@ import java.util.Base64
  *
  * Cleartext handshake messages are WebSocket text frames. After the Noise
  * handshake, the same JSON travels as binary message type 0 inside the Noise
- * transport, and source audio travels as binary message type 12. This build
- * builds those payloads and does not encrypt them.
+ * transport, and source audio travels as binary message type 12.
  */
 class SendspinException(message: String) : Exception(message)
 
 object SendspinStatus {
     const val INACTIVE =
-        "Sendspin source is inactive until Music Assistant pairs this phone and allows its audio input."
-    const val NOISE =
-        "Sendspin source is inactive. Music Assistant requires the Noise handshake before it will allow the audio input, and this build stops before that handshake."
+        "Sendspin source is inactive until Music Assistant pairs this phone or allows its audio input."
+    const val AWAITING_ALLOW =
+        "Waiting for Music Assistant to pair this phone or allow its audio input. Under Players open “Room EQ (…)”, then Pair device or Connect unpaired with audio input."
+    const val PAIRING =
+        "Pairing with Music Assistant. Keep this phone on the network until pairing finishes."
+    const val PRESENCE_CONNECTING =
+        "Connecting Sendspin so Music Assistant can see this phone under Players…"
+    const val PRESENCE_FAILED =
+        "Sendspin presence failed. Check the Music Assistant connection, then select Sendspin again."
+    const val PRESENCE_READY =
+        "Sendspin source is ready. Play it from Browse → Sendspin Source on a Music Assistant player."
     const val WAITING =
         "Sendspin source is waiting for Music Assistant to start the live input."
     const val NO_PLAYBACK =
-        "Sendspin source is paired, but playback is not active on this connection."
+        "Sendspin source is allowed, but playback is not active on this connection."
     const val STREAMING = "Streaming the sweep to Music Assistant."
     const val NO_PROVIDER =
         "Music Assistant has no Sendspin provider, so the live input cannot be selected."
     const val NOT_STARTED =
-        "Music Assistant did not start the Sendspin live input. Pair this phone and allow its audio input, then measure again."
+        "Music Assistant did not start the Sendspin live input. Pair this phone in Music Assistant (or allow its audio input), then measure again."
     const val FILE_UNAVAILABLE =
         "A Music Assistant-hosted sweep file is not available in this build."
 }
@@ -47,27 +53,52 @@ fun requireSendspinSampleRate(sampleRate: Int) {
     }
 }
 
-/**
- * 43-character base64url encoding of 32 random bytes, the shape of a Sendspin
- * static public key. It is not a Curve25519 public key. The Noise handshake
- * that would bind the id to a key pair is not implemented.
- */
-fun newSendspinClientId(random: SecureRandom = SecureRandom()): String {
-    val seed = ByteArray(32)
-    random.nextBytes(seed)
-    return Base64.getUrlEncoder().withoutPadding().encodeToString(seed)
+/** Fresh X25519 identity; [SendspinIdentity.clientId] is the public key. */
+fun newSendspinIdentity(random: SecureRandom = SecureRandom()): SendspinIdentity {
+    return generateSendspinIdentity(random)
 }
 
 fun isSendspinClientId(value: String): Boolean = CLIENT_ID.matches(value)
 
+/** Default native Sendspin listen port on Music Assistant (not the web UI port). */
+const val SENDSPIN_NATIVE_PORT: Int = 8927
+
 /**
- * Music Assistant webserver route. The native Sendspin port is not used.
- * The first WebSocket text frame on this route is the proxy `auth` message,
- * then the Sendspin handshake.
+ * How the phone reaches Music Assistant’s Sendspin server.
+ *
+ * [Native] dials the Sendspin port directly. No session token. The client is a
+ * normal LAN peer and appears under Players for every Music Assistant UI.
+ *
+ * [WebserverProxy] dials `/sendspin` on the API port with a first-frame auth
+ * token. Music Assistant binds that client to API sessions that use the same
+ * token, so the browser UI (a different session) does not list it. Use this
+ * only when the native port is unreachable (TLS / remote).
  */
-fun sendspinWebSocketUrl(host: String, port: Int, secure: Boolean): String {
+enum class SendspinRoute {
+    Native,
+    WebserverProxy,
+}
+
+fun sendspinWebSocketUrl(
+    host: String,
+    apiPort: Int,
+    secure: Boolean,
+    route: SendspinRoute,
+): String {
     val scheme = if (secure) "wss" else "ws"
-    return "$scheme://$host:$port/sendspin"
+    return when (route) {
+        SendspinRoute.Native -> "$scheme://$host:$SENDSPIN_NATIVE_PORT/sendspin"
+        SendspinRoute.WebserverProxy -> "$scheme://$host:$apiPort/sendspin"
+    }
+}
+
+/** Prefer the native port on a cleartext LAN; fall back to the authenticated API proxy. */
+fun preferredSendspinRoutes(secure: Boolean): List<SendspinRoute> {
+    return if (secure) {
+        listOf(SendspinRoute.WebserverProxy)
+    } else {
+        listOf(SendspinRoute.Native, SendspinRoute.WebserverProxy)
+    }
 }
 
 /**
@@ -107,8 +138,32 @@ fun clientInit(clientId: String): JSONObject {
     )
 }
 
-/** Source role only. Unpaired access stays off, so the server must pair the phone. */
-fun clientHello(name: String): JSONObject {
+/**
+ * Device fields for `client/hello` `device_info`. Music Assistant maps
+ * [productName] to model and [manufacturer] to manufacturer on the player card.
+ */
+data class SendspinDeviceInfo(
+    val manufacturer: String,
+    val productName: String,
+    val softwareVersion: String = "",
+) {
+    fun toJson(): JSONObject {
+        val info = JSONObject()
+            .put("manufacturer", limitUtf8(manufacturer, 64))
+            .put("product_name", limitUtf8(productName, 64))
+        if (softwareVersion.isNotBlank()) {
+            info.put("software_version", limitUtf8(softwareVersion, 64))
+        }
+        return info
+    }
+}
+
+/**
+ * Source role only. Unpaired access stays enabled so Music Assistant can still
+ * allow a one-shot live input. The required pair method is `pairing_psk`; the
+ * operator pastes the pairing token from Setup into Music Assistant.
+ */
+fun clientHello(name: String, deviceInfo: SendspinDeviceInfo? = null): JSONObject {
     val payload = JSONObject()
         .put("name", limitUtf8(name, 64))
         .put("supported_roles", JSONArray().put("source@v1"))
@@ -119,8 +174,31 @@ fun clientHello(name: String): JSONObject {
                 JSONObject().put("locations", JSONArray().put("operator")),
             ),
         )
-        .put("unpaired_access", JSONObject().put("enabled", false))
+        .put("unpaired_access", JSONObject().put("enabled", true))
+    if (deviceInfo != null) {
+        payload.put("device_info", deviceInfo.toJson())
+    }
     return envelope("client/hello", payload)
+}
+
+/** Starts a pairing_psk attempt. [pairingIndex] counts pairing activates since the last Noise handshake. */
+fun clientPairInit(pairingIndex: Int): JSONObject {
+    require(pairingIndex >= 1) { "pairing_index starts at 1" }
+    return envelope("client/pair-init", JSONObject().put("pairing_index", pairingIndex))
+}
+
+/** Delivers the new long-term PSK in the pairing_psk flow (not wrapped). */
+fun clientPairFinalize(longTermPsk: ByteArray): JSONObject {
+    require(longTermPsk.size == 32) { "Long-term PSK must be 32 bytes" }
+    return envelope(
+        "client/pair-finalize",
+        JSONObject().put("long_term_psk", encodeKey(longTermPsk)),
+    )
+}
+
+fun pairAbort(reason: String): JSONObject {
+    require(reason.isNotBlank())
+    return envelope("pair/abort", JSONObject().put("reason", reason))
 }
 
 /** Fixed input name from Setup. `set_name` is not offered. */
@@ -183,6 +261,8 @@ fun parseSendspinMessage(text: String): SendspinInbound {
                 serverTransmitted = payload.getLong("server_transmitted"),
             )
             "server/command" -> parseCommand(payload)
+            "server/pair-finalize" -> ServerPairFinalize
+            "pair/abort" -> PairAbort(payload.optString("reason"))
             "noise/handshake" -> NoiseHandshake(payload.optString("data"))
             else -> Ignored(type)
         }
@@ -201,10 +281,14 @@ data class ServerInit(val serverId: String, val version: Int) : SendspinInbound(
 data class ServerError(val reason: String) : SendspinInbound()
 data class ServerHello(val supportsSource: Boolean, val codecs: List<String>) : SendspinInbound()
 
-/** [activeRoles] is null when the field was omitted. The first activation treats that as empty. */
+/**
+ * [activeRoles] is null when the field was omitted. The first activation treats that as empty.
+ * [pairingMethod] is set when `activities` includes `pairing`.
+ */
 data class ServerActivate(
     val activities: List<String>,
     val activeRoles: List<String>?,
+    val pairingMethod: String? = null,
 ) : SendspinInbound()
 
 data class ServerTime(
@@ -214,6 +298,8 @@ data class ServerTime(
 ) : SendspinInbound()
 
 data class SourceCommand(val command: String, val unsupportedFormat: Boolean) : SendspinInbound()
+data object ServerPairFinalize : SendspinInbound()
+data class PairAbort(val reason: String) : SendspinInbound()
 data class NoiseHandshake(val data: String) : SendspinInbound()
 
 /** WebSocket binary frame. After the cleartext handshake those frames are Noise ciphertext. */
@@ -249,7 +335,9 @@ private fun parseActivate(payload: JSONObject): ServerActivate {
     } else {
         null
     }
-    return ServerActivate(jsonStrings(activities), roles)
+    val pairing = payload.optJSONObject("pairing")
+    val method = pairing?.optString("method")?.takeIf { it.isNotBlank() }
+    return ServerActivate(jsonStrings(activities), roles, method)
 }
 
 private fun parseCommand(payload: JSONObject): SendspinInbound {

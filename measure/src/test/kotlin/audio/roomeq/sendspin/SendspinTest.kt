@@ -17,6 +17,26 @@ private const val CLIENT_ID = "abcdefghijabcdefghijabcdefghijabcdefghijabc"
 
 class SendspinFramingTest {
     @Test
+    fun nativeRouteUsesPort8927WithoutTheApiPort() {
+        assertEquals(
+            "ws://192.0.2.10:8927/sendspin",
+            sendspinWebSocketUrl("192.0.2.10", 8095, secure = false, SendspinRoute.Native),
+        )
+        assertEquals(
+            "ws://192.0.2.10:8095/sendspin",
+            sendspinWebSocketUrl("192.0.2.10", 8095, secure = false, SendspinRoute.WebserverProxy),
+        )
+        assertEquals(
+            listOf(SendspinRoute.Native, SendspinRoute.WebserverProxy),
+            preferredSendspinRoutes(secure = false),
+        )
+        assertEquals(
+            listOf(SendspinRoute.WebserverProxy),
+            preferredSendspinRoutes(secure = true),
+        )
+    }
+
+    @Test
     fun clientStreamStartNamesPcmFormat() {
         val message = clientStreamStart(48_000)
         assertEquals("client-stream/start", message.getString("type"))
@@ -29,13 +49,14 @@ class SendspinFramingTest {
     }
 
     @Test
-    fun clientHelloIsSourceOnlyAndUnpairedAccessIsOff() {
+    fun clientHelloIsSourceOnlyAndUnpairedAccessIsOn() {
         val payload = clientHello("Room EQ").getJSONObject("payload")
         val roles = payload.getJSONArray("supported_roles")
         assertEquals(1, roles.length())
         assertEquals("source@v1", roles.getString(0))
         assertFalse(payload.has("player@v1_support"))
-        assertFalse(payload.getJSONObject("unpaired_access").getBoolean("enabled"))
+        assertFalse(payload.has("device_info"))
+        assertTrue(payload.getJSONObject("unpaired_access").getBoolean("enabled"))
         assertEquals(
             "operator",
             payload.getJSONObject("supported_pair_methods")
@@ -46,12 +67,28 @@ class SendspinFramingTest {
     }
 
     @Test
+    fun clientHelloCarriesDeviceInfo() {
+        val payload = clientHello(
+            "Room EQ",
+            SendspinDeviceInfo(
+                manufacturer = "Google",
+                productName = "sdk_gphone64_x86_64",
+                softwareVersion = "1.2.3",
+            ),
+        ).getJSONObject("payload")
+        val info = payload.getJSONObject("device_info")
+        assertEquals("Google", info.getString("manufacturer"))
+        assertEquals("sdk_gphone64_x86_64", info.getString("product_name"))
+        assertEquals("1.2.3", info.getString("software_version"))
+    }
+
+    @Test
     fun clientInitCarriesTheClientIdAndVersion() {
         val payload = clientInit(CLIENT_ID).getJSONObject("payload")
         assertEquals(CLIENT_ID, payload.getString("client_id"))
         assertEquals(1, payload.getInt("version"))
         assertEquals("25519_ChaChaPoly_SHA256", payload.getString("suite"))
-        assertEquals(43, newSendspinClientId().length)
+        assertEquals(43, newSendspinIdentity().clientId.length)
     }
 
     @Test
@@ -146,7 +183,7 @@ class SendspinSessionTest {
         )
         assertTrue(outgoing.isEmpty())
         assertEquals(SendspinPhase.Inactive, session.phase)
-        assertEquals(SendspinStatus.INACTIVE, session.status)
+        assertEquals(SendspinStatus.AWAITING_ALLOW, session.status)
         assertTrue(session.onInbound(SourceCommand("start", false)).isEmpty())
     }
 
@@ -165,7 +202,7 @@ class SendspinSessionTest {
             .getJSONObject("payload")
         assertTrue(statePayload.getBoolean("available"))
         assertEquals("present", statePayload.getJSONObject("source").getString("signal"))
-        assertEquals("Room EQ sweep", statePayload.getJSONObject("source").getString("name"))
+        assertEquals("Room EQ", statePayload.getJSONObject("source").getString("name"))
         assertEquals(SendspinPhase.AwaitStart, session.phase)
 
         val started = session.onInbound(SourceCommand("start", false))
@@ -180,11 +217,57 @@ class SendspinSessionTest {
         assertTrue(session.onInbound(SourceCommand("start", false)).isEmpty())
     }
 
+    @Test
+    fun pairingPskActivateSendsInitAndFinalize() {
+        val session = session()
+        session.serverId = newSendspinIdentity().clientId
+        session.onTransportHandshake(PskCategory.Pairing)
+        var stored: ByteArray? = null
+        session.pairingListener = SendspinPairingListener { _, psk -> stored = psk.copyOf() }
+        session.begin()
+        session.onInbound(hello())
+        val outgoing = session.onInbound(
+            ServerActivate(
+                activities = listOf("pairing"),
+                activeRoles = emptyList(),
+                pairingMethod = "pairing_psk",
+            ),
+        )
+        assertEquals(SendspinPhase.Pairing, session.phase)
+        assertEquals(listOf("client/pair-init", "client/pair-finalize"), outgoing.map { typeOf(it) })
+        val finalize = JSONObject((outgoing[1] as SendspinOutgoing.Text).json)
+            .getJSONObject("payload")
+            .getString("long_term_psk")
+        assertEquals(43, finalize.length)
+        session.onInbound(ServerPairFinalize)
+        assertTrue(stored != null && stored!!.size == 32)
+    }
+
+    @Test
+    fun pairingAbortWhenMatchedPskIsNotPairing() {
+        val session = session()
+        session.onTransportHandshake(PskCategory.Sentinel)
+        session.begin()
+        session.onInbound(hello())
+        val outgoing = session.onInbound(
+            ServerActivate(
+                activities = listOf("pairing"),
+                activeRoles = emptyList(),
+                pairingMethod = "pairing_psk",
+            ),
+        )
+        assertEquals("pair/abort", typeOf(outgoing.single()))
+        val reason = JSONObject((outgoing.single() as SendspinOutgoing.Text).json)
+            .getJSONObject("payload")
+            .getString("reason")
+        assertEquals("method_not_supported", reason)
+    }
+
     private fun session(nowUs: () -> Long = { 0L }): SendspinSourceSession {
         return SendspinSourceSession(
             clientId = CLIENT_ID,
             clientName = "Room EQ",
-            sourceName = "Room EQ sweep",
+            sourceName = "Room EQ",
             sampleRate = 48_000,
             nowUs = nowUs,
         )
@@ -200,20 +283,135 @@ class SendspinSessionTest {
     }
 }
 
-class SendspinLinkTest {
+class SendspinCredentialsTest {
     @Test
-    fun noiseHandshakeFailsBeforePlayback() = runBlocking {
-        val transport = ScriptedTransport(listOf(ServerInit("server", 1), NoiseHandshake("aa")))
-        val link = link(transport)
-        val error = assertThrows(SendspinException::class.java) {
-            runBlocking { link.awaitReady() }
-        }
-        assertEquals(SendspinStatus.NOISE, error.message)
-        assertTrue(transport.sent.none { it is SendspinOutgoing.Binary })
-        assertTrue(transport.sent.none { it is SendspinOutgoing.Text && JSONObject((it as SendspinOutgoing.Text).json).getString("type") == "client/hello" })
-        assertEquals("client/init", JSONObject((transport.sent.single() as SendspinOutgoing.Text).json).getString("type"))
+    fun pairingTokenMatchesTheSpecVector() {
+        val clientKey = ByteArray(32) { it.toByte() }
+        val pairingPsk = ByteArray(32) { (0xe0 + it).toByte() }
+        assertEquals(
+            "SP:0AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYP6BYPC4PSOLZXH5DU6V97M5XXO74HR6LZ7J5PW674PT6X37T6757Y",
+            encodePairingToken(clientKey, pairingPsk),
+        )
     }
 
+    @Test
+    fun longTermLookupRequiresMatchingServerId() {
+        val identity = newSendspinIdentity()
+        val longTerm = ByteArray(32) { 0x11 }
+        val serverId = newSendspinIdentity().clientId
+        val credentials = SendspinCredentials(identity, ByteArray(32) { 0x22 })
+            .withPairingRecord(serverId, longTerm)
+        val selected = credentials.selectPsk(
+            pskId = pskId(longTerm),
+            categoryWire = "lt",
+            serverId = serverId,
+            allowSentinelFallback = false,
+        )
+        assertEquals(PskCategory.LongTerm, selected.category)
+        assertTrue(selected.psk.contentEquals(longTerm))
+        assertThrows(SendspinException::class.java) {
+            credentials.selectPsk(
+                pskId = pskId(longTerm),
+                categoryWire = "lt",
+                serverId = newSendspinIdentity().clientId,
+                allowSentinelFallback = false,
+            )
+        }
+    }
+
+    @Test
+    fun unknownPskIdDoesNotFallBackToSentinel() {
+        val credentials = SendspinCredentials(newSendspinIdentity(), ByteArray(32) { 0x33 })
+        assertThrows(SendspinException::class.java) {
+            credentials.selectPsk(
+                pskId = "not-a-real-psk-id-xxxxxxxxxxxxxxxxxxxxxxx",
+                categoryWire = "",
+                serverId = newSendspinIdentity().clientId,
+                allowSentinelFallback = true,
+            )
+        }
+        val sentinel = credentials.selectPsk(
+            pskId = SENTINEL_PSK_ID,
+            categoryWire = "",
+            serverId = newSendspinIdentity().clientId,
+            allowSentinelFallback = true,
+        )
+        assertEquals(PskCategory.Sentinel, sentinel.category)
+    }
+}
+
+class SendspinNoiseTest {
+    @Test
+    fun sentinelConstantsMatchTheSpec() {
+        assertEquals("GFsV9tLaSQm9HcFWpKsgYQOr7wFTvNUtkmFwuVz3zoo", SENTINEL_PSK_ID)
+        assertEquals(
+            "1b5e24dbc1aed95fc2a5a338a90c05df44bd10f5ec1f4cd66cbf86272767b9d3",
+            SENTINEL_PSK.joinToString("") { "%02x".format(it) },
+        )
+    }
+
+    @Test
+    fun appendixAResponderMatchesNoiseProtocol() {
+        val clientPriv = hex("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20")
+        val clientEph = hex("4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60")
+        val identity = SendspinIdentity(clientPriv, x25519PublicFromPrivate(clientPriv))
+        assertEquals("B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw", identity.clientId)
+        val clientInit =
+            """{"payload":{"client_id":"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw","version":1,"suite":"25519_ChaChaPoly_SHA256"},"type":"client/init"}"""
+        val serverInit =
+            """{"payload":{"server_id":"WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns","version":1},"type":"server/init"}"""
+        val prologue = clientInit.toByteArray(Charsets.UTF_8) + serverInit.toByteArray(Charsets.UTF_8)
+        val msg1 = hex(
+            "244fe3b963e899dd295baffce248d3530f3a9a7479ba063002680ebfe7adad49" +
+                "ef18399c61e15c21405c68f1c8ed034a204be1459469b9b1a623c78f797a44ef" +
+                "992ceec263b71b14beab339adbcc74cd568e94f8d00e0c9aa7f384a0f00ea9a8" +
+                "de4baa2893a7cbe6",
+        )
+        val credentials = SendspinCredentials(identity, ByteArray(32) { 0x55 })
+        val result = SendspinNoiseHandshake(
+            identity = identity,
+            serverId = "WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns",
+            prologue = prologue,
+            credentials = credentials,
+            ephemeralPrivate = clientEph,
+        ).respond(msg1)
+        assertEquals(PskCategory.Sentinel, result.matchedCategory)
+        assertEquals(
+            hex(
+                "64b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466" +
+                    "cbc5a25cb576c6aa46691ba388e98ce2206d",
+            ).toList(),
+            result.message2.toList(),
+        )
+        assertEquals(
+            hex("4303e5dfe73ec7ca9e5e1a708fa9aee005807246192a8145056920266e7efbb7").toList(),
+            result.handshakeHash.toList(),
+        )
+        val helloPlain = binaryJsonFrame("""{"type":"server/hello","payload":{"name":"x"}}""")
+        val helloCipher = result.transport.decrypt(
+            hex(
+                "1d8be2dc1c58672e6183a1a82b24f64105ed759a64830d9a533d0ca71be90a6b" +
+                    "e5cddf698812bfe15b6b352b5229218903d79c2b9b0ee4a68c2d77924640a0",
+            ),
+        )
+        assertEquals(helloPlain.toList(), helloCipher.toList())
+        val emptyJson = byteArrayOf(0) + "{}".toByteArray(Charsets.UTF_8)
+        assertEquals(
+            hex("ceca79568ab6c25849ac80bd81cdaa751456ec").toList(),
+            result.transport.encrypt(emptyJson).toList(),
+        )
+    }
+
+    private fun hex(value: String): ByteArray {
+        val clean = value.replace(Regex("\\s"), "")
+        require(clean.length % 2 == 0)
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }
+}
+
+class SendspinLinkTest {
     @Test
     fun streamsChunksOnlyAfterTheServerStartsTheSource() = runBlocking {
         var played = false
@@ -264,7 +462,7 @@ class SendspinLinkTest {
         val session = SendspinSourceSession(
             clientId = CLIENT_ID,
             clientName = "Room EQ",
-            sourceName = "Room EQ sweep",
+            sourceName = "Room EQ",
             sampleRate = 48_000,
             nowUs = nowUs,
         )

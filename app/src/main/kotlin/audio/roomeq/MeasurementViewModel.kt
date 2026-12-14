@@ -64,13 +64,16 @@ import audio.roomeq.measure.spectrumOf
 import audio.roomeq.measure.stereoFlac
 import audio.roomeq.measure.targetCurveName
 import audio.roomeq.measure.withEqualiser
+import audio.roomeq.sendspin.SENDSPIN_SAMPLE_RATES
+import audio.roomeq.sendspin.SendspinCredentials
+import audio.roomeq.sendspin.SendspinDeviceInfo
 import audio.roomeq.sendspin.SendspinLink
 import audio.roomeq.sendspin.SendspinSourceClient
 import audio.roomeq.sendspin.SendspinStatus
-import audio.roomeq.sendspin.isSendspinClientId
 import audio.roomeq.sendspin.liveInputUri
-import audio.roomeq.sendspin.newSendspinClientId
+import audio.roomeq.sendspin.newSendspinCredentials
 import audio.roomeq.sendspin.requireSendspinSampleRate
+import audio.roomeq.sendspin.sendspinCredentialsFromStored
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -141,8 +144,11 @@ data class RoomEqUiState(
     val achievable: Deviation? = null,
     val refineStatus: String = "",
     val resultPlayerId: String? = null,
-    val sendspinSourceName: String = "Room EQ sweep",
+    val sendspinDeviceName: String = "Room EQ",
     val sendspinStatus: String = "",
+    val sendspinPairingToken: String = "",
+    val sendspinLiveUri: String = "",
+    val sendspinPaired: Boolean = false,
 )
 
 class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
@@ -169,6 +175,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     private var calibration: MicCalibration? = null
     private val factoryCalibration = FactoryCalibrationClient()
     private var measureJob: Job? = null
+    private var sendspinPresenceJob: Job? = null
+    private var sendspinPresenceUplink: SendspinSourceClient? = null
+    private var sendspinPresenceLink: SendspinLink? = null
+    private var sendspinPresenceOwnedByMeasure = false
 
     private val _state = MutableStateFlow(RoomEqUiState())
     val state: StateFlow<RoomEqUiState> = _state.asStateFlow()
@@ -220,10 +230,20 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             immune = remembered?.immune.orEmpty(),
             achievable = remembered?.achievable,
             refineStatus = remembered?.status?.let { refineStatusText(it) }.orEmpty(),
-            sendspinSourceName = prefs.getString("sendspin_source_name", "Room EQ sweep").orEmpty()
-                .ifBlank { "Room EQ sweep" },
+            sendspinDeviceName = deviceName(),
             sendspinStatus = if (sweepSource == SweepSource.Sendspin) SendspinStatus.INACTIVE else "",
+            sendspinPairingToken = "",
+            sendspinLiveUri = prefs.getString(SweepSource.SENDSPIN_URI_PREF_KEY, "").orEmpty(),
+            sendspinPaired = prefs.getString("sendspin_pairing_records", null)
+                ?.let { it != "[]" && it.isNotBlank() } == true,
         )
+        if (sweepSource == SweepSource.Sendspin) {
+            refreshSendspinPairingState()
+        }
+        // Crypto and the Sendspin socket must not run in init.
+        if (sweepSource == SweepSource.Sendspin && _state.value.connected) {
+            startSendspinPresence()
+        }
         client.onReconnect = {
             _state.update { it.copy(status = "Reconnecting to Music Assistant") }
         }
@@ -311,11 +331,17 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 sweepSource = source,
                 error = null,
                 sendspinStatus = if (source == SweepSource.Sendspin) {
-                    it.sendspinStatus.ifBlank { SendspinStatus.INACTIVE }
+                    it.sendspinStatus.ifBlank { SendspinStatus.PRESENCE_CONNECTING }
                 } else {
                     ""
                 },
             )
+        }
+        if (source == SweepSource.Sendspin) {
+            refreshSendspinPairingState()
+            startSendspinPresence()
+        } else {
+            stopSendspinPresence()
         }
     }
 
@@ -324,10 +350,18 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(massSweepUri = value, error = null) }
     }
 
-    fun updateSendspinSourceName(value: String) {
-        val name = value.take(64)
-        prefs.edit().putString("sendspin_source_name", name).apply()
-        _state.update { it.copy(sendspinSourceName = name) }
+    fun updateSendspinLiveUri(value: String) {
+        val trimmed = value.trim()
+        prefs.edit().putString(SweepSource.SENDSPIN_URI_PREF_KEY, trimmed).apply()
+        val previous = _state.value.sendspinLiveUri.trim()
+        _state.update { it.copy(sendspinLiveUri = trimmed, error = null) }
+        if (
+            trimmed != previous &&
+            _state.value.sweepSource == SweepSource.Sendspin &&
+            _state.value.connected
+        ) {
+            startSendspinPresence()
+        }
     }
 
     fun connect() {
@@ -402,7 +436,11 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                         status = "Connected to Music Assistant ${client.serverVersion}".trim(),
                     )
                 }
+                if (_state.value.sweepSource == SweepSource.Sendspin) {
+                    startSendspinPresence()
+                }
             } catch (e: Exception) {
+                stopSendspinPresence()
                 _state.update {
                     it.copy(
                         busy = false,
@@ -717,7 +755,6 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 snapshot.volume,
                 snapshot.sweepSource,
                 snapshot.massSweepUri,
-                snapshot.sendspinSourceName,
             ) { status ->
                 _state.update { it.copy(status = status) }
             }
@@ -832,7 +869,6 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 snapshot.volume,
                 snapshot.sweepSource,
                 snapshot.massSweepUri,
-                snapshot.sendspinSourceName,
             ) { status ->
                 _state.update { it.copy(status = status) }
             }
@@ -1093,7 +1129,6 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         volume: Float,
         source: SweepSource = SweepSource.PhoneHttp,
         massUri: String = "",
-        sendspinSourceName: String = "Room EQ sweep",
         bands: List<PeqBand> = emptyList(),
         preampDb: Double = 0.0,
         onStatus: (String) -> Unit,
@@ -1112,7 +1147,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             val f2 = min(20_000.0, sampleRate * 0.45)
             requireSendspinSampleRate(sampleRate)
             val stimulus = SweepStimulus.generate(sampleRate = sampleRate, f2 = f2)
-            return playSendspin(player, input, volume, stimulus, sendspinSourceName, onStatus)
+            return playSendspin(player, input, volume, stimulus, onStatus)
         }
         val advertiseHost = _state.value.sweepHost.trim().ifEmpty { null }
         val prepared = withContext(Dispatchers.IO) {
@@ -1214,7 +1249,6 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         input: MicInput,
         volume: Float,
         stimulus: SweepStimulus,
-        sourceName: String,
         onStatus: (String) -> Unit,
     ): PlayedSweep {
         val app = getApplication<Application>()
@@ -1228,28 +1262,47 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         }
         val endpoint = parseEndpoint(snapshot.host, snapshot.port)
         onStatus("Connecting the Sendspin source")
-        val clientId = sendspinClientId()
-        val uri = liveInputUri(client.sendspinInstanceId(), clientId)
-        val uplink = SendspinSourceClient()
+        val credentials = sendspinCredentials()
+        val name = deviceName()
+        val overrideUri = snapshot.sendspinLiveUri.trim()
+        val uri = if (overrideUri.isNotEmpty()) {
+            overrideUri
+        } else {
+            liveInputUri(client.sendspinInstanceId(), credentials.identity.clientId)
+        }
+        var uplink: SendspinSourceClient? = null
         var link: SendspinLink? = null
         var started = false
         val radio = holdRadio(app)
         return try {
-            val opened = uplink.open(
-                endpoint = endpoint,
-                token = token,
-                clientId = clientId,
-                clientName = deviceName(),
-                sourceName = sourceName.trim().ifBlank { "Room EQ sweep" },
-                sampleRate = stimulus.sampleRate,
-                liveInputUri = uri,
-            )
-            link = opened
-            // The handshake runs before the microphone opens. The 8 s lead is
-            // unchanged: it covers play_media selecting the live input and the
-            // server's source start. It is not extended for the handshake.
-            opened.awaitReady()
-            _state.update { it.copy(sendspinStatus = opened.status) }
+            val reused = takeSendspinPresenceIfReady(stimulus.sampleRate)
+            if (reused != null) {
+                uplink = reused.first
+                link = reused.second
+                _state.update { it.copy(sendspinStatus = link!!.status) }
+            } else {
+                stopSendspinPresence()
+                val openedClient = SendspinSourceClient()
+                uplink = openedClient
+                val opened = openedClient.open(
+                    endpoint = endpoint,
+                    token = token,
+                    credentials = credentials,
+                    clientName = name,
+                    sourceName = name,
+                    sampleRate = stimulus.sampleRate,
+                    liveInputUri = uri,
+                    deviceInfo = sendspinDeviceInfo(getApplication()),
+                    onPaired = { persistSendspinCredentials(it) },
+                )
+                link = opened
+                _state.update { it.copy(sendspinStatus = SendspinStatus.AWAITING_ALLOW) }
+                opened.awaitReady { status ->
+                    _state.update { it.copy(sendspinStatus = status) }
+                }
+                _state.update { it.copy(sendspinStatus = opened.status) }
+            }
+            val active = link!!
             ContextCompat.startForegroundService(app, Intent(app, MeasurementService::class.java))
             client.setVolume(player.id, volume.toInt())
             try {
@@ -1266,8 +1319,8 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 try {
                     kotlinx.coroutines.delay(400)
-                    opened.playAndStream(stimulus.sweep, pace = true) {
-                        client.playUrl(player.id, uri)
+                    active.playAndStream(stimulus.sweep, pace = true) {
+                        client.playUrl(player.id, active.liveInputUri.ifBlank { uri })
                         started = true
                     }
                     recording.await()
@@ -1290,17 +1343,185 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             throw e
         } finally {
             link?.close()
-            uplink.close()
+            uplink?.close()
+            sendspinPresenceOwnedByMeasure = false
             radio.release()
+            if (_state.value.sweepSource == SweepSource.Sendspin && _state.value.connected) {
+                startSendspinPresence()
+            }
         }
     }
 
-    private fun sendspinClientId(): String {
-        val existing = prefs.getString("sendspin_client_id", null)
-        if (existing != null && isSendspinClientId(existing)) return existing
-        val id = newSendspinClientId()
-        prefs.edit().putString("sendspin_client_id", id).apply()
-        return id
+    private fun refreshSendspinPairingState() {
+        val credentials = runCatching { sendspinCredentials() }.getOrNull() ?: return
+        val token = runCatching { credentials.pairingToken() }.getOrElse { "" }
+        _state.update {
+            it.copy(
+                sendspinPairingToken = token,
+                sendspinPaired = credentials.records.isNotEmpty(),
+            )
+        }
+    }
+
+    private fun startSendspinPresence() {
+        stopSendspinPresence()
+        val snapshot = _state.value
+        if (!snapshot.connected || snapshot.sweepSource != SweepSource.Sendspin) return
+        val token = snapshot.token.trim()
+        if (token.isEmpty()) return
+        val presenceRate = selectedInput()?.let { preferredSampleRate(it) } ?: 48_000
+        if (presenceRate !in SENDSPIN_SAMPLE_RATES) return
+        sendspinPresenceJob = viewModelScope.launch(Dispatchers.IO) {
+            refreshSendspinPairingState()
+            _state.update { it.copy(sendspinStatus = SendspinStatus.PRESENCE_CONNECTING) }
+            val uplink = SendspinSourceClient()
+            var link: SendspinLink? = null
+            try {
+                val credentials = sendspinCredentials()
+                val endpoint = parseEndpoint(snapshot.host, snapshot.port)
+                val instanceId = runCatching { client.sendspinInstanceId() }.getOrNull()
+                val uri = snapshot.sendspinLiveUri.trim().ifBlank {
+                    if (instanceId != null) {
+                        liveInputUri(instanceId, credentials.identity.clientId)
+                    } else {
+                        ""
+                    }
+                }
+                val name = deviceName()
+                val opened = uplink.open(
+                    endpoint = endpoint,
+                    token = token,
+                    credentials = credentials,
+                    clientName = name,
+                    sourceName = name,
+                    sampleRate = presenceRate,
+                    liveInputUri = uri.ifBlank {
+                        liveInputUri(
+                            instanceId ?: "sendspin",
+                            credentials.identity.clientId,
+                        )
+                    },
+                    deviceInfo = sendspinDeviceInfo(getApplication()),
+                    onPaired = { persistSendspinCredentials(it) },
+                )
+                link = opened
+                sendspinPresenceUplink = uplink
+                sendspinPresenceLink = opened
+                sendspinPresenceOwnedByMeasure = false
+                val publishPresenceStatus: (String) -> Unit = { status ->
+                    refreshSendspinPairingState()
+                    _state.update {
+                        it.copy(
+                            sendspinStatus = when {
+                                opened.isSourceReady -> SendspinStatus.PRESENCE_READY
+                                status.isBlank() -> SendspinStatus.AWAITING_ALLOW
+                                else -> status
+                            },
+                        )
+                    }
+                }
+                // Long window: the operator pairs from the Music Assistant UI.
+                opened.awaitReady(
+                    timeoutMs = 30 * 60 * 1_000L,
+                    onStatus = publishPresenceStatus,
+                )
+                publishPresenceStatus(opened.status)
+                opened.holdOpen(onStatus = publishPresenceStatus)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!sendspinPresenceOwnedByMeasure) {
+                    _state.update {
+                        it.copy(
+                            sendspinStatus = e.message?.takeIf { msg -> msg.isNotBlank() }
+                                ?: SendspinStatus.PRESENCE_FAILED,
+                        )
+                    }
+                }
+            } finally {
+                // Measure may have taken the sockets; do not close them here.
+                if (!sendspinPresenceOwnedByMeasure) {
+                    link?.close()
+                    uplink.close()
+                    if (sendspinPresenceLink === link) sendspinPresenceLink = null
+                    if (sendspinPresenceUplink === uplink) sendspinPresenceUplink = null
+                }
+            }
+        }
+    }
+
+    private fun stopSendspinPresence() {
+        val link = sendspinPresenceLink
+        val uplink = sendspinPresenceUplink
+        val job = sendspinPresenceJob
+        sendspinPresenceLink = null
+        sendspinPresenceUplink = null
+        sendspinPresenceJob = null
+        job?.cancel()
+        // Sockets handed to Measure stay open until Measure finishes.
+        if (sendspinPresenceOwnedByMeasure) return
+        link?.close()
+        uplink?.close()
+    }
+
+    private fun takeSendspinPresenceIfReady(
+        requiredSampleRate: Int,
+    ): Pair<SendspinSourceClient, SendspinLink>? {
+        val link = sendspinPresenceLink ?: return null
+        val uplink = sendspinPresenceUplink ?: return null
+        if (!link.isSourceReady) return null
+        if (link.sampleRate != requiredSampleRate) return null
+        sendspinPresenceOwnedByMeasure = true
+        sendspinPresenceLink = null
+        sendspinPresenceUplink = null
+        sendspinPresenceJob?.cancel()
+        sendspinPresenceJob = null
+        return uplink to link
+    }
+
+    private fun sendspinCredentials(): SendspinCredentials {
+        val storedPrivate = prefs.getString("sendspin_private_key", null)
+        if (storedPrivate != null) {
+            runCatching {
+                sendspinCredentialsFromStored(
+                    privateKeyB64 = storedPrivate,
+                    pairingPskB64 = prefs.getString("sendspin_pairing_psk", null),
+                    recordsJson = prefs.getString("sendspin_pairing_records", null),
+                )
+            }.getOrNull()?.let { loaded ->
+                // Always rewrite pairing PSK if it was missing so the token is stable.
+                prefs.edit()
+                    .putString("sendspin_private_key", loaded.encodePrivate())
+                    .putString("sendspin_client_id", loaded.identity.clientId)
+                    .putString("sendspin_pairing_psk", loaded.encodePairingPsk())
+                    .putString("sendspin_pairing_records", loaded.encodeRecords())
+                    .apply()
+                return loaded
+            }
+        }
+        val created = newSendspinCredentials()
+        prefs.edit()
+            .putString("sendspin_private_key", created.encodePrivate())
+            .putString("sendspin_client_id", created.identity.clientId)
+            .putString("sendspin_pairing_psk", created.encodePairingPsk())
+            .putString("sendspin_pairing_records", created.encodeRecords())
+            .apply()
+        return created
+    }
+
+    private fun persistSendspinCredentials(credentials: SendspinCredentials) {
+        prefs.edit()
+            .putString("sendspin_private_key", credentials.encodePrivate())
+            .putString("sendspin_client_id", credentials.identity.clientId)
+            .putString("sendspin_pairing_psk", credentials.encodePairingPsk())
+            .putString("sendspin_pairing_records", credentials.encodeRecords())
+            .apply()
+        _state.update {
+            it.copy(
+                sendspinPairingToken = credentials.pairingToken(),
+                sendspinPaired = credentials.records.isNotEmpty(),
+            )
+        }
     }
 
     private fun selectedInput(): MicInput? {
@@ -1376,6 +1597,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         mic.requestStop()
         stopDiscovery()
+        stopSendspinPresence()
         client.close()
     }
 }
@@ -1557,6 +1779,19 @@ private fun calibrationLabel(calibration: MicCalibration?): String {
 private fun deviceName(): String {
     val model = Build.MODEL?.trim().orEmpty()
     return if (model.isEmpty()) "Room EQ" else "Room EQ ($model)"
+}
+
+private fun sendspinDeviceInfo(app: Application): SendspinDeviceInfo {
+    val manufacturer = Build.MANUFACTURER?.trim().orEmpty().ifBlank { "Android" }
+    val model = Build.MODEL?.trim().orEmpty().ifBlank { "device" }
+    val version = runCatching {
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName
+    }.getOrNull()?.trim().orEmpty()
+    return SendspinDeviceInfo(
+        manufacturer = manufacturer,
+        productName = model,
+        softwareVersion = version.ifBlank { "debug" },
+    )
 }
 
 private fun connectErrorMessage(error: Exception): String {

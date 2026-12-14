@@ -27,8 +27,8 @@ enum class SweepSource {
     val help: String
         get() = when (this) {
             Sendspin ->
-                "Client uplink to Music Assistant. Pair the phone as a Sendspin source " +
-                    "and allow its audio input. This build stops if the Noise handshake is required."
+                "Client uplink to Music Assistant. Pair this phone with the pairing token in Setup " +
+                    "(or allow its audio input), then Measure plays that live input on the selected player."
             MassFile ->
                 "Play a configured file URI on Music Assistant. The phone does not serve HTTP for that source."
             PhoneHttp ->
@@ -38,6 +38,7 @@ enum class SweepSource {
     companion object {
         const val PREF_KEY = "sweep_source"
         const val MASS_URI_PREF_KEY = "mass_sweep_uri"
+        const val SENDSPIN_URI_PREF_KEY = "sendspin_live_uri"
         val DEFAULT = PhoneHttp
 
         fun fromStored(value: String?): SweepSource {

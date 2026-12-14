@@ -15,7 +15,7 @@ data class DiscoveredMass(
 )
 
 /**
- * Browse `_mass._tcp` announcements that Music Assistant publishes on the LAN.
+ * Browse Music Assistant service announcements on the local network.
  */
 class MassDiscovery(context: Context) {
     private val app = context.applicationContext
@@ -142,7 +142,6 @@ class MassDiscovery(context: Context) {
     }
 
     companion object {
-        /** Android NSD type; Music Assistant advertises `_mass._tcp.local.` */
         const val SERVICE_TYPE = "_mass._tcp."
     }
 }

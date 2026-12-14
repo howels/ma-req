@@ -3,13 +3,11 @@ package audio.roomeq.mass
 import java.net.URI
 
 /**
- * Picks the Music Assistant address a phone on the LAN should dial.
+ * Picks which advertised Music Assistant address the phone should dial.
  *
- * Music Assistant on Kubernetes often publishes the pod CIDR (`10.42.0.0/16`
- * on k3s) in `_mass._tcp` A records. The phone's Wi-Fi is typically a
- * different RFC1918 range. Prefer an address on the same /24 as the phone,
- * then the TXT `base_url` / `internal_url` host, then any other LAN IPv4
- * that is not a known cluster overlay.
+ * Prefer an IPv4 on the same /24 as the phone, then the same /16, then other
+ * private unicast, then the rest. Loopback, unspecified, and link-local
+ * addresses are ignored. Extra TXT hosts are included when present.
  */
 fun preferredMassHost(
     advertised: List<String>,

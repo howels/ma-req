@@ -647,13 +647,52 @@ private fun SetupTab(
         )
     }
     if (state.sweepSource == SweepSource.Sendspin) {
+        Text(
+            stringResource(R.string.sendspin_device_name),
+            style = MaterialTheme.typography.labelLarge,
+        )
+        Text(
+            state.sendspinDeviceName,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            stringResource(R.string.sendspin_device_name_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            stringResource(R.string.sendspin_pairing_token),
+            style = MaterialTheme.typography.labelLarge,
+        )
+        SelectionContainer {
+            Text(
+                state.sendspinPairingToken,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
+        Text(
+            if (state.sendspinPaired) {
+                stringResource(R.string.sendspin_paired)
+            } else {
+                stringResource(R.string.sendspin_pairing_help)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         OutlinedTextField(
-            value = state.sendspinSourceName,
-            onValueChange = vm::updateSendspinSourceName,
-            label = { Text(stringResource(R.string.sendspin_source_name)) },
+            value = state.sendspinLiveUri,
+            onValueChange = vm::updateSendspinLiveUri,
+            label = { Text(stringResource(R.string.sendspin_live_uri)) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             enabled = !state.busy,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { keyboardHide() }),
+        )
+        Text(
+            stringResource(R.string.sendspin_live_uri_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (state.sendspinStatus.isNotEmpty()) {
             Text(

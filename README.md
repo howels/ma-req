@@ -4,6 +4,10 @@ An Android app that measures a room through a Music Assistant player and a calib
 
 The measurement design is in [DESIGN.md](DESIGN.md).
 
+## Licence
+
+Room EQ is free software under the [GNU General Public License v3.0](LICENSE) (or any later version).
+
 ## Build
 
 The project needs JDK 17 or 21, and an Android SDK with platform 35.
@@ -57,17 +61,17 @@ podman build --target export -o type=local,dest=. .
 
 ### Emulator
 
-An AVD named `roomeq_api35` can run the debug APK against `tools/mass_stub.py` on the host (`adb reverse tcp:8095 tcp:8095`). The sweep URL never uses `127.0.0.1`: Music Assistant must open a TCP connection to the device that serves the FLAC. On a physical phone that is the Wi-Fi address. On the emulator, QEMU NAT (`10.0.2.15`) is unreachable from Music Assistant on the LAN, so set Sweep host to the computer's LAN address, run `adb forward tcp:18765 tcp:18765`, and relay that port onto the LAN interface if needed (`socat` or equivalent). `adb forward` alone listens on loopback only.
+An AVD named `roomeq_api35` can run the debug APK against `tools/mass_stub.py` (`adb reverse` for the stub port). The sweep URL must be an address Music Assistant can open, not loopback on the phone. On a physical phone that is this device’s Wi-Fi address. On an emulator that address is not reachable from Music Assistant, so set Sweep host to the computer’s address, run `adb forward` for the sweep port, and relay that port onto the computer’s LAN interface if needed. `adb forward` alone listens on loopback only.
 
 ## Measure
 
 1. In Music Assistant, create a long-lived token under Settings → Profile.
-2. Install the debug build. Open the Setup tab. The app browses mDNS for `_mass._tcp` and lists Music Assistant servers on the LAN. If the announcement includes both a cluster pod address and a LAN address, the app picks the address on the same subnet as the phone. You can also enter the host and port `8095` by hand. Authenticate with a long-lived token from Settings → Profile, or with a username and password. Prefix the host with `https://` when Music Assistant is served with TLS. A plain address uses cleartext.
+2. Install the debug build. Open the Setup tab. The app lists Music Assistant servers found on the local network and prefers an address on the same subnet as the phone when several are advertised. You can also enter the host and the Music Assistant API port by hand. Authenticate with a long-lived token from Settings → Profile, or with a username and password. Prefix the host with `https://` when Music Assistant is served with TLS. A plain address uses cleartext.
 3. Choose the player. Set the volume you want for the sweep.
 4. Connect the microphone. The iMM-6C is USB-C. If Android shows a generic USB audio name, choose Dayton Audio iMM-6C. A UMIK whose name contains the model is selected on its own.
 5. Enter the serial printed on the microphone and fetch the factory `.txt`. iMM-6C uses Dayton’s iMM-6 lookup. UMIK files are the 0-degree set. You can still import a file by hand.
 6. Leave “Bypass DSP while measuring” on for the first sweep.
-7. Choose Flat, Harman, or B&K 5128 on Measure (relative to 1 kHz, not absolute SPL). By default the phone serves a FLAC sweep over HTTP. Setup can instead play a stereo 48 kHz file Music Assistant already indexes, or send the sweep as a Sendspin client uplink. Sendspin needs the phone paired as a Sendspin source. This build stops rather than falling back to HTTP when the Noise handshake is required.
+7. Choose Flat, Harman, or B&K 5128 on Measure (relative to 1 kHz, not absolute SPL). By default the phone serves a FLAC sweep over HTTP. Setup can instead play a stereo 48 kHz file Music Assistant already indexes, or send the sweep as a Sendspin client uplink. For Sendspin, select that source while connected: the phone dials Music Assistant’s native Sendspin port (`8927`) so the device appears under Players (this is not mDNS discovery of the phone). Pair with the token in Setup, or allow unpaired audio input; Measure then plays the live input. After pairing, the phone stores the long-term secret and reconnects without pairing again.
 8. Import the APO preset into the player’s parametric EQ and leave it enabled.
 9. Optional: Refine on Measure applies the remembered PEQ to the phone HTTP sweep and measures again without importing the preset between passes. Sendspin and Music Assistant file sources cannot refine in-app.
 10. Review with EQ applied. The sweep runs again with that EQ in the path. The result is the deviation that remains.

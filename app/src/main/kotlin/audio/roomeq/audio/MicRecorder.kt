@@ -36,21 +36,20 @@ class MicRecorder(context: Context) {
     private var stopRequested = false
 
     fun inputs(): List<MicInput> {
-        val listed = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-            .map { device ->
-                val product = device.productName?.toString()?.trim().orEmpty()
-                val typeLabel = typeName(device.type)
-                MicInput(
-                    id = device.id,
-                    name = product.ifBlank { typeLabel },
-                    typeLabel = typeLabel,
-                    productName = product,
-                    usb = device.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
-                        device.type == AudioDeviceInfo.TYPE_USB_HEADSET,
-                    sampleRates = device.sampleRates.toList(),
-                )
-            }
-            .sortedWith(compareByDescending<MicInput> { it.usb }.thenBy { it.name })
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        val selected = selectMeasurementDevices(devices)
+        val listed = selected.map { device ->
+            val product = device.productName?.toString()?.trim().orEmpty()
+            val typeLabel = typeName(device.type)
+            MicInput(
+                id = device.id,
+                name = product.ifBlank { typeLabel },
+                typeLabel = typeLabel,
+                productName = product,
+                usb = isUsbInput(device.type),
+                sampleRates = device.sampleRates.toList(),
+            )
+        }.sortedWith(compareByDescending<MicInput> { it.usb }.thenBy { it.name })
         return listed.map { input ->
             val duplicates = listed.count { it.name == input.name }
             if (duplicates > 1 && input.name != input.typeLabel) {
@@ -253,6 +252,26 @@ private fun pickIpv4(addresses: Sequence<InetAddress>): String? {
         .toList()
     return usable.firstOrNull { it.isSiteLocalAddress }?.hostAddress
         ?: usable.firstOrNull()?.hostAddress
+}
+
+/**
+ * Measurement inputs only: every USB microphone, every wired headset (analogue
+ * iMM-6), and at most one built-in microphone. Telephony, remote-submix, and
+ * other internal routes are omitted.
+ */
+internal fun selectMeasurementDevices(devices: Array<AudioDeviceInfo>): List<AudioDeviceInfo> {
+    val usb = devices.filter { isUsbInput(it.type) }
+    val wired = devices.filter { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
+    val builtin = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+    return buildList {
+        addAll(usb)
+        addAll(wired)
+        if (builtin != null) add(builtin)
+    }
+}
+
+internal fun isUsbInput(type: Int): Boolean {
+    return type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET
 }
 
 private fun typeName(type: Int): String = when (type) {

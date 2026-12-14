@@ -1,16 +1,24 @@
 package audio.roomeq.sendspin
 
+import java.security.SecureRandom
+
 /**
  * Source-role session after messages are in the clear.
  *
  * The server alone starts the audio. This session sends `client-stream/start`
  * only after `server/command` `start`, and only once `source@v1` is active,
  * `playback` is in the connection's activities, and `client/state` has been sent.
+ *
+ * Pairing uses the pairing_psk method: on a pairing activate the client sends
+ * `client/pair-init` then `client/pair-finalize` with a fresh long-term PSK.
+ * The store persists that PSK only after `server/pair-finalize`. A later
+ * re-handshake (handled by the transport) promotes the session to that PSK.
  */
 enum class SendspinPhase {
     Idle,
     AwaitHello,
     AwaitActivate,
+    Pairing,
     SyncClock,
     Inactive,
     AwaitPlayback,
@@ -19,18 +27,28 @@ enum class SendspinPhase {
     Failed,
 }
 
+fun interface SendspinPairingListener {
+    fun onPaired(serverId: String, longTermPsk: ByteArray)
+}
+
 class SendspinSourceSession(
     private val clientId: String,
     private val clientName: String,
     private val sourceName: String,
     val sampleRate: Int,
+    private val deviceInfo: SendspinDeviceInfo? = null,
     val clock: SendspinClock = SendspinClock(),
     private val nowUs: () -> Long,
+    private val random: SecureRandom = SecureRandom(),
 ) {
     var phase: SendspinPhase = SendspinPhase.Idle
         private set
     var status: String = SendspinStatus.INACTIVE
         private set
+
+    var serverId: String = ""
+    var matchedCategory: PskCategory = PskCategory.Sentinel
+    var pairingListener: SendspinPairingListener? = null
 
     private var seenActivate = false
     private var sourceRole = false
@@ -38,6 +56,15 @@ class SendspinSourceSession(
     private var stateSent = false
     private var streamOpen = false
     private var startAuthorised = false
+    private var pairingIndex = 0
+    private var pendingLongTermPsk: ByteArray? = null
+    private var helloSent = false
+
+    /** Called when Noise finishes or re-handshakes. Pairing indexes restart. */
+    fun onTransportHandshake(category: PskCategory) {
+        matchedCategory = category
+        pairingIndex = 0
+    }
 
     fun begin(): List<SendspinOutgoing> {
         check(phase == SendspinPhase.Idle)
@@ -53,6 +80,8 @@ class SendspinSourceSession(
             is ServerActivate -> onActivate(message)
             is ServerTime -> onTime(message)
             is SourceCommand -> onCommand(message)
+            is ServerPairFinalize -> onPairFinalize()
+            is PairAbort -> onPairAbort(message)
             is ServerError -> {
                 phase = SendspinPhase.Failed
                 val reason = message.reason.ifBlank { "unknown" }
@@ -79,6 +108,10 @@ class SendspinSourceSession(
         if (message.version != 1) {
             phase = SendspinPhase.Failed
             status = "Sendspin server speaks message format ${message.version}. This client speaks version 1."
+            return emptyList()
+        }
+        if (message.serverId.isNotBlank()) {
+            serverId = message.serverId
         }
         return emptyList()
     }
@@ -93,11 +126,27 @@ class SendspinSourceSession(
             }
             return emptyList()
         }
+        // After a re-handshake some servers send hello again; answer once more.
+        if (helloSent && phase != SendspinPhase.Pairing && phase != SendspinPhase.Inactive &&
+            phase != SendspinPhase.AwaitActivate
+        ) {
+            return emptyList()
+        }
+        helloSent = true
         phase = SendspinPhase.AwaitActivate
-        return listOf(SendspinOutgoing.Text(clientHello(clientName).toString()))
+        status = SendspinStatus.AWAITING_ALLOW
+        return listOf(SendspinOutgoing.Text(clientHello(clientName, deviceInfo).toString()))
     }
 
     private fun onActivate(message: ServerActivate): List<SendspinOutgoing> {
+        // A leave-pairing activate while we still hold an unacked long-term PSK
+        // must not persist that PSK.
+        if (pendingLongTermPsk != null && "pairing" !in message.activities) {
+            pendingLongTermPsk = null
+        }
+        if ("pairing" in message.activities) {
+            return onPairingActivate(message)
+        }
         playback = "playback" in message.activities
         if (message.activeRoles != null || !seenActivate) {
             val hadSource = sourceRole
@@ -114,10 +163,65 @@ class SendspinSourceSession(
         seenActivate = true
         if (!sourceRole) {
             phase = SendspinPhase.Inactive
-            status = SendspinStatus.INACTIVE
+            status = SendspinStatus.AWAITING_ALLOW
             return emptyList()
         }
         return advanceReady()
+    }
+
+    private fun onPairingActivate(message: ServerActivate): List<SendspinOutgoing> {
+        pairingIndex += 1
+        seenActivate = true
+        sourceRole = message.activeRoles.orEmpty().any { it.substringBefore('@') == "source" }
+        playback = "playback" in message.activities
+        val method = message.pairingMethod
+        if (method != "pairing_psk") {
+            phase = SendspinPhase.Inactive
+            status = SendspinStatus.AWAITING_ALLOW
+            return listOf(
+                SendspinOutgoing.Text(pairAbort("method_not_supported").toString()),
+            )
+        }
+        if (matchedCategory != PskCategory.Pairing) {
+            phase = SendspinPhase.Inactive
+            status = SendspinStatus.AWAITING_ALLOW
+            return listOf(
+                SendspinOutgoing.Text(pairAbort("method_not_supported").toString()),
+            )
+        }
+        if (serverId.isBlank()) {
+            phase = SendspinPhase.Failed
+            status = "Sendspin pairing started before server/init named the server."
+            return emptyList()
+        }
+        val longTerm = randomBytes(32, random)
+        pendingLongTermPsk = longTerm
+        phase = SendspinPhase.Pairing
+        status = SendspinStatus.PAIRING
+        return listOf(
+            SendspinOutgoing.Text(clientPairInit(pairingIndex).toString()),
+            SendspinOutgoing.Text(clientPairFinalize(longTerm).toString()),
+        )
+    }
+
+    private fun onPairFinalize(): List<SendspinOutgoing> {
+        val psk = pendingLongTermPsk ?: return emptyList()
+        pendingLongTermPsk = null
+        if (serverId.isNotBlank()) {
+            pairingListener?.onPaired(serverId, psk)
+        }
+        // The server re-handshakes next. Stay in Pairing until the next activate.
+        phase = SendspinPhase.Pairing
+        status = SendspinStatus.PAIRING
+        return emptyList()
+    }
+
+    private fun onPairAbort(message: PairAbort): List<SendspinOutgoing> {
+        pendingLongTermPsk = null
+        phase = SendspinPhase.Inactive
+        val reason = message.reason.ifBlank { "unknown" }
+        status = "Music Assistant aborted Sendspin pairing ($reason)."
+        return emptyList()
     }
 
     private fun onTime(message: ServerTime): List<SendspinOutgoing> {

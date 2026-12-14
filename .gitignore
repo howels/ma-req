@@ -6,6 +6,7 @@ local.properties
 .idea/
 *.iml
 .jdk/
+.android/
 .android-sdk/
 captures/
 *.png
