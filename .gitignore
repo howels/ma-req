@@ -19,3 +19,6 @@ captures/
 !keystore/debug.keystore
 .DS_Store
 .env
+
+.claude/
+.cursor/
