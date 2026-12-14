@@ -18,6 +18,7 @@ class PlayMediaUrisTest {
         val clientId = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcde"
         assertTrue(clientId.length == 43)
         assertTrue(isAllowedSendspinLiveUri("sendspin://audio_source/$clientId"))
+        assertTrue(isAllowedSendspinLiveUri("sendspin_source://audio_source/$clientId"))
     }
 
     @Test

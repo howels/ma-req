@@ -158,6 +158,15 @@ class MusicAssistantClient {
         )
     }
 
+    /**
+     * Raw player object for [playerId], including private / hidden Sendspin
+     * clients that [players] omits from the playback picker.
+     */
+    suspend fun findPlayer(playerId: String): JSONObject? {
+        val result = command("players/all").optJSONArray("result") ?: JSONArray()
+        return findPlayerObject(result, playerId)
+    }
+
     suspend fun setVolume(playerId: String, level: Int) {
         command(
             "players/cmd/volume_set",
@@ -187,9 +196,9 @@ class MusicAssistantClient {
     }
 
     /**
-     * Instance id of the Sendspin player provider. A live input URI is
-     * `<instance-id>://audio_source/<client-id>`. `play_media` selects that
-     * URI on the player instead of enqueueing it.
+     * Instance id of the Sendspin Source plugin (`sendspin_source` on MA 2.10.x).
+     * A live input URI is `<instance-id>://audio_source/<client-id>`.
+     * `play_media` selects that URI on the player instead of enqueueing it.
      */
     suspend fun sendspinInstanceId(): String {
         val id = parseSendspinInstanceId(command("config/providers").opt("result"))
@@ -289,9 +298,15 @@ class MusicAssistantClient {
                     val errors = step.optJSONObject("errors")
                     if (errors != null && errors.length() > 0) {
                         val base = errors.optString("base").ifBlank {
-                            errors.optString("pairing_token").ifBlank { errors.toString() }
+                            errors.optString("pairing_token")
+                        }.trim()
+                        val detail = when {
+                            base.isBlank() -> "check the pairing token and try again"
+                            base.length > 120 || base.contains("SP:", ignoreCase = false) ->
+                                "check the pairing token and try again"
+                            else -> base
                         }
-                        throw MusicAssistantException("Sendspin pairing failed ($base).")
+                        throw MusicAssistantException("Sendspin pairing failed ($detail).")
                     }
                 }
                 else -> throw MusicAssistantException(

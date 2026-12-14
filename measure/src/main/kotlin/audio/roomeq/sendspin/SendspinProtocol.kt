@@ -31,20 +31,38 @@ object SendspinStatus {
     const val PRESENCE_FAILED =
         "Sendspin presence failed. Check the Music Assistant connection, then select Sendspin again."
     const val PRESENCE_READY =
-        "Sendspin source is ready. Play it from Browse → Sendspin Source on a Music Assistant player."
+        "Sendspin source is ready. Measure will start this phone’s live input on the selected player."
     const val WAITING =
-        "Sendspin source is waiting for Music Assistant to start the live input."
+        "Sendspin source is waiting for Music Assistant to pull audio from this phone."
     const val NO_PLAYBACK =
-        "Sendspin source is allowed, but playback is not active on this connection."
+        "Sendspin source is allowed. Measure will start playback on the selected player."
     const val STREAMING = "Streaming the sweep to Music Assistant."
     const val NO_PROVIDER =
-        "Music Assistant has no Sendspin provider, so the live input cannot be selected."
+        "Music Assistant has no Sendspin Source plugin, so the live input cannot be selected."
     const val NOT_STARTED =
-        "Music Assistant did not start the Sendspin live input. Pair this phone, then measure again."
+        "Music Assistant did not start this phone’s live input on the selected player. Pair again, then measure."
     const val FILE_UNAVAILABLE =
         "A Music Assistant-hosted sweep file is not available in this build."
     const val AUTO_PAIR_FAILED =
         "Automatic pairing failed. The Music Assistant login needs permission to configure players, or pair manually with the token below."
+
+    /** True when [status] is a known Sendspin failure, not a progress or ready line. */
+    fun isFailure(status: String): Boolean {
+        val trimmed = status.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed == PRESENCE_FAILED || trimmed == AUTO_PAIR_FAILED ||
+            trimmed == NOT_STARTED || trimmed == NO_PROVIDER
+        ) {
+            return true
+        }
+        // Music Assistant API errors: "22: …", "9: …", "11: …"
+        if (trimmed.length >= 2 && trimmed[0].isDigit() && trimmed.contains(':')) {
+            val code = trimmed.substringBefore(':').trim()
+            if (code.toIntOrNull() != null) return true
+        }
+        return trimmed.startsWith("Sendspin presence failed", ignoreCase = true) ||
+            trimmed.startsWith("Automatic pairing failed", ignoreCase = true)
+    }
 }
 
 /** Rates a Sendspin server must accept for PCM. */
@@ -107,13 +125,15 @@ fun preferredSendspinRoutes(secure: Boolean): List<SendspinRoute> {
 }
 
 /**
- * URI `play_media` passes to `players.select_source`.
- * Music Assistant builds it with `create_uri(AUDIO_SOURCE, instance_id, client_id)`,
- * and `MediaType.AUDIO_SOURCE` serialises as `audio_source`.
+ * URI `play_media` / `select_source` uses for a live Sendspin input.
+ *
+ * Music Assistant builds it with `create_uri(AUDIO_SOURCE, instance_id, client_id)`.
+ * On MA 2.10.x the owning plugin is `sendspin_source` (not the `sendspin`
+ * player provider). `MediaType.AUDIO_SOURCE` serialises as `audio_source`.
  */
 fun liveInputUri(instanceId: String, clientId: String): String {
     require(instanceId.isNotBlank() && "://" !in instanceId && '/' !in instanceId) {
-        "Sendspin provider instance id is not valid"
+        "Sendspin source provider instance id is not valid"
     }
     require(isSendspinClientId(clientId)) { "Sendspin client id must be 43 base64url characters" }
     return "$instanceId://audio_source/$clientId"
@@ -121,15 +141,20 @@ fun liveInputUri(instanceId: String, clientId: String): String {
 
 /**
  * `config/providers` result: a list of provider objects, or a map keyed by
- * instance id. Prefer the instance whose id is `sendspin` when several match.
+ * instance id. Prefer the live-input plugin (`sendspin_source`). Fall back to
+ * the player provider domain only when that plugin is absent (older MA).
  */
 fun parseSendspinInstanceId(result: Any?): String? {
     val items = providerObjects(result)
-    val matches = items.filter { item ->
-        item.optString("domain") == "sendspin" && item.optBoolean("enabled", true)
+    fun pick(domain: String, preferredId: String): String? {
+        val matches = items.filter { item ->
+            item.optString("domain") == domain && item.optBoolean("enabled", true)
+        }
+        val chosen = matches.firstOrNull { it.optString("instance_id") == preferredId }
+            ?: matches.firstOrNull()
+        return chosen?.optString("instance_id")?.takeIf { it.isNotBlank() }
     }
-    val chosen = matches.firstOrNull { it.optString("instance_id") == "sendspin" } ?: matches.firstOrNull()
-    return chosen?.optString("instance_id")?.takeIf { it.isNotBlank() }
+    return pick("sendspin_source", "sendspin_source") ?: pick("sendspin", "sendspin")
 }
 
 fun clientInit(clientId: String): JSONObject {

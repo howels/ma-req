@@ -1,1 +1,1 @@
-Sendspin client sweep with optional auto-pair. Keystore-backed secrets. Factory calibration download is opt-in (Dayton/miniDSP); store offline and export the .txt. Allow-listed play_media URIs. Fastlane listing. GPL-3.0.
+Sendspin live input uses the sendspin_source plugin URI. Headless pair and stream validated. Scaffold connection status strip; progressive Setup disclosure. Pairing and presence errors sanitised for the banner.

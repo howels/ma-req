@@ -133,19 +133,42 @@ class SendspinFramingTest {
     }
 
     @Test
+    fun sendspinStatusFailureDetectsKnownFailuresOnly() {
+        assertTrue(SendspinStatus.isFailure(SendspinStatus.PRESENCE_FAILED))
+        assertTrue(SendspinStatus.isFailure(SendspinStatus.AUTO_PAIR_FAILED))
+        assertTrue(SendspinStatus.isFailure("22: You do not have permission"))
+        assertFalse(SendspinStatus.isFailure(SendspinStatus.PRESENCE_READY))
+        assertFalse(SendspinStatus.isFailure(SendspinStatus.AUTO_PAIRING))
+        assertFalse(
+            SendspinStatus.isFailure(
+                "The Music Assistant login needs permission to configure players later",
+            ),
+        )
+    }
+
+    @Test
     fun liveInputUriUsesTheAudioSourceMediaType() {
         assertEquals(
-            "sendspin://audio_source/$CLIENT_ID",
-            liveInputUri("sendspin", CLIENT_ID),
+            "sendspin_source://audio_source/$CLIENT_ID",
+            liveInputUri("sendspin_source", CLIENT_ID),
         )
-        val providers = JSONArray()
+        val withSourcePlugin = JSONArray()
+            .put(JSONObject().put("domain", "sendspin").put("instance_id", "sendspin"))
+            .put(
+                JSONObject()
+                    .put("domain", "sendspin_source")
+                    .put("instance_id", "sendspin_source_2")
+                    .put("enabled", true),
+            )
+        assertEquals("sendspin_source_2", parseSendspinInstanceId(withSourcePlugin))
+        val preferredSource = JSONArray()
+            .put(JSONObject().put("domain", "sendspin_source").put("instance_id", "sendspin_source_2"))
+            .put(JSONObject().put("domain", "sendspin_source").put("instance_id", "sendspin_source"))
+        assertEquals("sendspin_source", parseSendspinInstanceId(preferredSource))
+        val legacyOnly = JSONArray()
             .put(JSONObject().put("domain", "airplay").put("instance_id", "airplay"))
             .put(JSONObject().put("domain", "sendspin").put("instance_id", "sendspin_2").put("enabled", true))
-        assertEquals("sendspin_2", parseSendspinInstanceId(providers))
-        val preferred = JSONArray()
-            .put(JSONObject().put("domain", "sendspin").put("instance_id", "sendspin_2"))
-            .put(JSONObject().put("domain", "sendspin").put("instance_id", "sendspin"))
-        assertEquals("sendspin", parseSendspinInstanceId(preferred))
+        assertEquals("sendspin_2", parseSendspinInstanceId(legacyOnly))
     }
 
     @Test
@@ -463,7 +486,7 @@ class SendspinLinkTest {
             sampleRate = 48_000,
             nowUs = nowUs,
         )
-        return SendspinLink(transport, session, "sendspin://audio_source/$CLIENT_ID", nowUs)
+        return SendspinLink(transport, session, "sendspin_source://audio_source/$CLIENT_ID", nowUs)
     }
 }
 

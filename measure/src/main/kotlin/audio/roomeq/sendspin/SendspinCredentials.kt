@@ -206,8 +206,13 @@ fun sendspinCredentialsFromStored(
     recordsJson: String?,
     random: SecureRandom = SecureRandom(),
 ): SendspinCredentials {
+    // Identity is derived only from the stored private key. Never invent a new
+    // X25519 key while a private key is present — that changes client_id and
+    // invalidates every pairing token Music Assistant already holds.
     val identity = sendspinIdentityFromPrivate(privateKeyB64)
     val pairingPsk = if (pairingPskB64.isNullOrBlank()) {
+        // First launch after an identity-only install: mint the pairing PSK once.
+        // Callers must persist it immediately so the SP:0 token stays stable.
         randomBytes(32, random)
     } else {
         decodeKey(pairingPskB64)

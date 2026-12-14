@@ -12,6 +12,8 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -51,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +63,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -79,6 +84,7 @@ import audio.roomeq.measure.hasFactoryLookup
 import audio.roomeq.measure.EqTarget
 import audio.roomeq.measure.Deviation
 import audio.roomeq.measure.EqImmuneRegion
+import audio.roomeq.sendspin.SendspinStatus
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -186,42 +192,48 @@ fun RoomEqScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(padding),
         ) {
-            when (tab) {
-                AppTab.Measure.ordinal -> MeasureTab(
-                    state = state,
-                    vm = vm,
-                    onOpenSetup = { tab = AppTab.Setup.ordinal },
-                    onSavePreset = { savePreset.launch(state.presetName) },
-                    onSharePreset = {
-                        try {
-                            shareApoPreset(context, state.presetName, state.preset)
-                        } catch (e: Exception) {
-                            vm.showError(e.message ?: "Could not share the APO preset")
-                        }
-                    },
-                )
-                else -> SetupTab(
-                    state = state,
-                    vm = vm,
-                    keyboardHide = { keyboard?.hide() },
-                    requestMic = {
-                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                            PackageManager.PERMISSION_GRANTED
-                        if (granted) vm.refreshInputs() else requestMic.launch(Manifest.permission.RECORD_AUDIO)
-                    },
-                    pickCalibration = { pickCalibration.launch("*/*") },
-                    exportCalibration = {
-                        val name = state.calibrationExportName.ifBlank { "roomeq_calibration.txt" }
-                        saveCalibration.launch(name)
-                    },
-                )
+            ConnectionStatusStrip(state)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (tab) {
+                    AppTab.Measure.ordinal -> MeasureTab(
+                        state = state,
+                        vm = vm,
+                        onOpenSetup = { tab = AppTab.Setup.ordinal },
+                        onSavePreset = { savePreset.launch(state.presetName) },
+                        onSharePreset = {
+                            try {
+                                shareApoPreset(context, state.presetName, state.preset)
+                            } catch (e: Exception) {
+                                vm.showError(e.message ?: "Could not share the APO preset")
+                            }
+                        },
+                    )
+                    else -> SetupTab(
+                        state = state,
+                        vm = vm,
+                        keyboardHide = { keyboard?.hide() },
+                        requestMic = {
+                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED
+                            if (granted) vm.refreshInputs() else requestMic.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        pickCalibration = { pickCalibration.launch("*/*") },
+                        exportCalibration = {
+                            val name = state.calibrationExportName.ifBlank { "roomeq_calibration.txt" }
+                            saveCalibration.launch(name)
+                        },
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
             }
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -240,7 +252,6 @@ private fun MeasureTab(
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    StatusBanner(state)
 
     FeatureSection(stringResource(R.string.section_setup_summary)) {
         SetupSummary(state = state, onOpenSetup = onOpenSetup)
@@ -277,13 +288,6 @@ private fun MeasureTab(
         )
         TargetSelector(state.target, !state.busy, vm::setTarget)
         FitLimits(state = state, enabled = !state.busy, vm = vm)
-        if (state.sweepSource == SweepSource.Sendspin && state.sendspinStatus.isNotEmpty()) {
-            Text(
-                state.sendspinStatus,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
         val ready = state.connected && state.selectedPlayerId != null &&
             state.selectedInputId != null && state.selectedMic != null
         PrimaryButton(
@@ -456,6 +460,16 @@ private fun SetupSummary(state: RoomEqUiState, onOpenSetup: () -> Unit) {
         SummaryLine(stringResource(R.string.label_player), player)
         SummaryLine(stringResource(R.string.label_microphone), mic)
         SummaryLine(stringResource(R.string.label_sweep), state.sweepSource.title)
+        if (state.sweepSource == SweepSource.Sendspin) {
+            val sendspin = when {
+                !state.connected -> stringResource(R.string.sendspin_pair_need_connect)
+                state.sendspinPlayerListed && state.sendspinPlayerNeedsSetup ->
+                    stringResource(R.string.sendspin_player_needs_setup)
+                state.sendspinPlayerListed -> stringResource(R.string.sendspin_player_listed)
+                else -> stringResource(R.string.sendspin_player_missing)
+            }
+            SummaryLine(stringResource(R.string.label_sendspin), sendspin)
+        }
         if (!state.connected) {
             PrimaryButton(onClick = onOpenSetup) { Text(stringResource(R.string.connect)) }
         } else {
@@ -498,9 +512,16 @@ private fun SetupTab(
     exportCalibration: () -> Unit,
 ) {
     Text(stringResource(R.string.tab_setup), style = MaterialTheme.typography.headlineMedium)
-    StatusBanner(state)
 
-    FeatureSection(stringResource(R.string.section_connection)) {
+    ExpandableFeatureSection(
+        title = stringResource(R.string.section_connection),
+        initiallyExpanded = !state.connected || state.editingConnection,
+        summary = if (state.connected && !state.editingConnection) {
+            "${state.host.substringAfter("://")}:${state.port}"
+        } else {
+            stringResource(R.string.summary_server_missing)
+        },
+    ) {
     if (state.connected && !state.editingConnection) {
         Text("${state.host}:${state.port}")
         if (state.serverVersion.isNotEmpty()) {
@@ -697,126 +718,7 @@ private fun SetupTab(
         )
     }
     if (state.sweepSource == SweepSource.Sendspin) {
-        Text(
-            stringResource(R.string.sendspin_device_name),
-            style = MaterialTheme.typography.labelLarge,
-        )
-        Text(
-            state.sendspinDeviceName,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Text(
-            stringResource(R.string.sendspin_device_name_help),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        ToggleRow(
-            stringResource(R.string.sendspin_auto_pair),
-            state.sendspinAutoPair,
-            !state.busy,
-            vm::setSendspinAutoPair,
-        )
-        Text(
-            stringResource(R.string.sendspin_auto_pair_help),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            if (state.sendspinPaired) {
-                stringResource(R.string.sendspin_paired)
-            } else if (state.sendspinAutoPair) {
-                stringResource(R.string.sendspin_pairing_help)
-            } else {
-                stringResource(R.string.sendspin_pairing_help_manual)
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        val showTokenControls = !state.sendspinAutoPair || !state.sendspinPaired
-        if (showTokenControls && state.sendspinPairingToken.isNotEmpty()) {
-            var revealToken by remember { mutableStateOf(false) }
-            val view = LocalView.current
-            DisposableEffect(revealToken) {
-                val window = (view.context as? Activity)?.window
-                if (revealToken) {
-                    window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
-                onDispose {
-                    window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
-            }
-            Text(
-                stringResource(R.string.sendspin_pairing_token),
-                style = MaterialTheme.typography.labelLarge,
-            )
-            TextButton(
-                onClick = { revealToken = !revealToken },
-                enabled = !state.busy,
-            ) {
-                Text(
-                    stringResource(
-                        if (revealToken) {
-                            R.string.sendspin_pairing_hide
-                        } else {
-                            R.string.sendspin_pairing_show
-                        },
-                    ),
-                )
-            }
-            if (revealToken) {
-                val context = LocalContext.current
-                SelectionContainer {
-                    Text(
-                        state.sendspinPairingToken,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(
-                            ClipData.newPlainText("Sendspin pairing token", state.sendspinPairingToken),
-                        )
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.sendspin_pairing_copied),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    },
-                    enabled = !state.busy,
-                ) {
-                    Text(stringResource(R.string.sendspin_pairing_copy))
-                }
-            } else {
-                Text(
-                    stringResource(R.string.sendspin_pairing_masked),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        OutlinedTextField(
-            value = state.sendspinLiveUri,
-            onValueChange = vm::updateSendspinLiveUri,
-            label = { Text(stringResource(R.string.sendspin_live_uri)) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            enabled = !state.busy,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { keyboardHide() }),
-        )
-        Text(
-            stringResource(R.string.sendspin_live_uri_help),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (state.sendspinStatus.isNotEmpty()) {
-            Text(
-                state.sendspinStatus,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        SendspinSetupControls(state = state, vm = vm, keyboardHide = keyboardHide)
     }
     }
 
@@ -1038,10 +940,208 @@ private fun MicrophoneChoice(
 }
 
 @Composable
-private fun StatusBanner(state: RoomEqUiState) {
-    state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    if (state.status.isNotEmpty()) {
-        Text(state.status, style = MaterialTheme.typography.bodyMedium)
+private fun ConnectionStatusStrip(state: RoomEqUiState) {
+    val banner = connectionBanner(state) ?: return
+    val container = when (banner.severity) {
+        BannerSeverity.Error -> MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+        BannerSeverity.Warning -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+        BannerSeverity.Success -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        BannerSeverity.Info -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val headlineColor = when (banner.severity) {
+        BannerSeverity.Error -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = banner.headline },
+        color = container,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                banner.headline,
+                style = MaterialTheme.typography.bodyMedium,
+                color = headlineColor,
+            )
+            banner.detail?.let { detail ->
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SendspinSetupControls(
+    state: RoomEqUiState,
+    vm: MeasurementViewModel,
+    keyboardHide: () -> Unit,
+) {
+    val playerLine = when {
+        !state.connected -> stringResource(R.string.sendspin_pair_need_connect)
+        state.sendspinPlayerListed && state.sendspinPlayerNeedsSetup ->
+            stringResource(R.string.sendspin_player_needs_setup)
+        state.sendspinPlayerListed -> stringResource(R.string.sendspin_player_listed)
+        else -> stringResource(R.string.sendspin_player_missing)
+    }
+    Text(
+        stringResource(R.string.sendspin_status_heading),
+        style = MaterialTheme.typography.labelLarge,
+    )
+    Text(playerLine, style = MaterialTheme.typography.bodyMedium)
+    if (state.sendspinPaired) {
+        Text(
+            stringResource(R.string.sendspin_paired),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Text(
+        stringResource(R.string.sendspin_device_name_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        "${stringResource(R.string.sendspin_device_name)}: ${state.sendspinDeviceName}",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    ToggleRow(
+        stringResource(R.string.sendspin_auto_pair),
+        state.sendspinAutoPair,
+        !state.busy,
+        vm::setSendspinAutoPair,
+    )
+    val pairingInProgress = state.sendspinPairing ||
+        state.sendspinStatus == SendspinStatus.AUTO_PAIRING ||
+        state.sendspinStatus == SendspinStatus.PAIRING
+    val pairEnabled = state.connected && !state.busy && !pairingInProgress
+    PrimaryButton(
+        onClick = vm::pairSendspin,
+        enabled = pairEnabled,
+    ) {
+        Text(
+            stringResource(
+                if (pairingInProgress) R.string.sendspin_pairing else R.string.sendspin_pair,
+            ),
+        )
+    }
+    Text(
+        stringResource(R.string.sendspin_pair_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    ExpandableFeatureSection(
+        title = stringResource(R.string.sendspin_advanced),
+        initiallyExpanded = !state.sendspinAutoPair || !state.sendspinPaired,
+        summary = if (state.sendspinClientId.isNotEmpty()) {
+            stringResource(R.string.sendspin_client_id, state.sendspinClientId.take(12) + "…")
+        } else {
+            null
+        },
+        nested = true,
+    ) {
+        Text(
+            if (state.sendspinAutoPair) {
+                stringResource(R.string.sendspin_pairing_help)
+            } else {
+                stringResource(R.string.sendspin_pairing_help_manual)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val showTokenControls = !state.sendspinAutoPair || !state.sendspinPaired
+        if (showTokenControls && state.sendspinPairingToken.isNotEmpty()) {
+            var revealToken by remember { mutableStateOf(false) }
+            val view = LocalView.current
+            DisposableEffect(revealToken) {
+                val window = (view.context as? Activity)?.window
+                if (revealToken) {
+                    window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                onDispose {
+                    window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+            Text(
+                stringResource(R.string.sendspin_pairing_token),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            TextButton(
+                onClick = { revealToken = !revealToken },
+                enabled = !state.busy,
+            ) {
+                Text(
+                    stringResource(
+                        if (revealToken) {
+                            R.string.sendspin_pairing_hide
+                        } else {
+                            R.string.sendspin_pairing_show
+                        },
+                    ),
+                )
+            }
+            if (revealToken) {
+                val context = LocalContext.current
+                SelectionContainer {
+                    Text(
+                        state.sendspinPairingToken,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = ClipData.newPlainText(
+                            "Sendspin pairing token",
+                            state.sendspinPairingToken,
+                        )
+                        if (android.os.Build.VERSION.SDK_INT >= 33) {
+                            clip.description.extras = android.os.PersistableBundle().apply {
+                                putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                            }
+                        }
+                        clipboard.setPrimaryClip(clip)
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.sendspin_pairing_copied),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    enabled = !state.busy,
+                ) {
+                    Text(stringResource(R.string.sendspin_pairing_copy))
+                }
+            } else {
+                Text(
+                    stringResource(R.string.sendspin_pairing_masked),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        OutlinedTextField(
+            value = state.sendspinLiveUri,
+            onValueChange = vm::updateSendspinLiveUri,
+            label = { Text(stringResource(R.string.sendspin_live_uri)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !state.busy,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { keyboardHide() }),
+        )
+        Text(
+            stringResource(R.string.sendspin_live_uri_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -1065,6 +1165,76 @@ private fun FeatureSection(
                 color = MaterialTheme.colorScheme.primary,
             )
             content()
+        }
+    }
+}
+
+@Composable
+private fun ExpandableFeatureSection(
+    title: String,
+    initiallyExpanded: Boolean,
+    summary: String? = null,
+    nested: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var expanded by rememberSaveable(title) { mutableStateOf(initiallyExpanded) }
+    LaunchedEffect(initiallyExpanded) {
+        if (initiallyExpanded) expanded = true
+    }
+    val shape = RoundedCornerShape(if (nested) 8.dp else 12.dp)
+    val colour = if (nested) {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = colour,
+    ) {
+        Column(
+            modifier = Modifier.padding(if (nested) 12.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .semantics {
+                        contentDescription = if (expanded) {
+                            "$title, expanded"
+                        } else {
+                            "$title, collapsed"
+                        }
+                    },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (!expanded && !summary.isNullOrBlank()) {
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Text(
+                    stringResource(
+                        if (expanded) R.string.section_collapse else R.string.section_expand,
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+            }
         }
     }
 }
