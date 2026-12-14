@@ -4,11 +4,14 @@
 # Prefer the persistent Podman container when `podman` is on PATH. Otherwise
 # require a local JDK and Android SDK (see README.md).
 
-.PHONY: apk test assemble image gradle-apk clean help dev-up dev-shell dev-down
+.PHONY: apk release-apk test assemble assemble-release image gradle-apk clean help \
+	dev-up dev-shell dev-down
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-APK_SRC := $(ROOT)/app/build/outputs/apk/debug/app-debug.apk
-APK_OUT := $(ROOT)/RoomEq-debug.apk
+DEBUG_APK_SRC := $(ROOT)/app/build/outputs/apk/debug/app-debug.apk
+RELEASE_APK_SRC := $(ROOT)/app/build/outputs/apk/release/app-release.apk
+DEBUG_APK_OUT := $(ROOT)/RoomEq-debug.apk
+RELEASE_APK_OUT := $(ROOT)/RoomEq-release.apk
 IMAGE := android-roomeq-dev
 CONTAINER := android-roomeq-dev
 GRADLE := $(ROOT)/gradlew
@@ -21,24 +24,34 @@ GRADLE_CMD = $(ROOT)/docker/roomeq-gradle
 endif
 
 help:
-	@echo "make            Build RoomEq-debug.apk (default)"
-	@echo "make apk        Same as the default"
-	@echo "make test       Run :measure:test and :app:testDebugUnitTest"
-	@echo "make assemble   Assemble the debug APK without copying it"
-	@echo "make image      Rebuild android-roomeq-dev and replace the container"
-	@echo "make gradle-apk Host Gradle only (no Podman)"
-	@echo "make dev-up     Start the persistent toolchain container"
-	@echo "make dev-shell  Shell in that container"
-	@echo "make dev-down   Stop and remove that container (keeps the image)"
-	@echo "make clean      Remove Gradle outputs and RoomEq-debug.apk"
+	@echo "make              Build RoomEq-debug.apk (default)"
+	@echo "make apk          Same as the default"
+	@echo "make release-apk  Build RoomEq-release.apk"
+	@echo "make test         Run :measure:test and :app:testDebugUnitTest"
+	@echo "make assemble     Assemble the debug APK without copying it"
+	@echo "make assemble-release  Assemble the release APK without copying it"
+	@echo "make image        Rebuild android-roomeq-dev and replace the container"
+	@echo "make gradle-apk   Host Gradle only (no Podman)"
+	@echo "make dev-up       Start the persistent toolchain container"
+	@echo "make dev-shell    Shell in that container"
+	@echo "make dev-down     Stop and remove that container (keeps the image)"
+	@echo "make clean        Remove Gradle outputs and root APKs"
 
-apk: $(APK_OUT)
+apk: $(DEBUG_APK_OUT)
 
-$(APK_OUT): assemble
-	cp -f "$(APK_SRC)" "$(APK_OUT)"
+release-apk: $(RELEASE_APK_OUT)
+
+$(DEBUG_APK_OUT): assemble
+	cp -f "$(DEBUG_APK_SRC)" "$(DEBUG_APK_OUT)"
+
+$(RELEASE_APK_OUT): assemble-release
+	cp -f "$(RELEASE_APK_SRC)" "$(RELEASE_APK_OUT)"
 
 assemble:
 	$(GRADLE_CMD) :app:assembleDebug
+
+assemble-release:
+	$(GRADLE_CMD) :app:assembleRelease
 
 test:
 	$(GRADLE_CMD) :measure:test :app:testDebugUnitTest
@@ -58,8 +71,8 @@ dev-down:
 
 gradle-apk:
 	$(GRADLE) --no-daemon :app:assembleDebug
-	cp -f "$(APK_SRC)" "$(APK_OUT)"
+	cp -f "$(DEBUG_APK_SRC)" "$(DEBUG_APK_OUT)"
 
 clean:
 	$(GRADLE_CMD) clean
-	rm -f "$(APK_OUT)"
+	rm -f "$(DEBUG_APK_OUT)" "$(RELEASE_APK_OUT)"

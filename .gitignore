@@ -11,6 +11,7 @@ local.properties
 captures/
 *.png
 !app/src/main/**/*.png
+!fastlane/metadata/android/**/*.png
 .externalNativeBuild/
 .cxx/
 *.apk

@@ -1,0 +1,1 @@
+Sendspin client sweep source with Noise_KKpsk2 pairing. Optional automatic Music Assistant pairing (on by default). Sendspin secrets encrypted with the Android Keystore. Reveal-on-tap pairing token. Allow-listed play_media URIs. GPL-3.0.

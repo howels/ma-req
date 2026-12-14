@@ -1,0 +1,23 @@
+Room EQ measures a listening room through a Music Assistant player and a calibrated USB microphone, then exports an Equalizer APO preset for that player’s parametric EQ.
+
+<b>Measure</b>
+• Connect to Music Assistant with a profile token or username and password
+• Play a logarithmic sine sweep on the chosen player
+• Record with a Dayton Audio or miniDSP USB microphone (or import a calibration file)
+• Fit a parametric EQ toward Flat, Harman, or B&amp;K 5128 relative to 1 kHz
+• Export an APO preset for Music Assistant’s DSP import
+
+<b>Sweep sources</b>
+• Phone HTTP: the phone serves a FLAC sweep over the LAN (default)
+• Music Assistant file: play a stereo 48 kHz file already indexed by the server
+• Sendspin: stream the sweep as a Sendspin client uplink (native port 8927)
+
+<b>Sendspin pairing</b>
+By default the app finishes player setup with the same Music Assistant login used to connect. You can turn automatic pairing off and paste the pairing token in Music Assistant instead. After pairing, the phone stores a long-term secret and reconnects without pairing again.
+
+<b>Requirements</b>
+• Music Assistant on the same network (or reachable over TLS)
+• A USB measurement microphone for accurate results
+• Android 8.0 or later
+
+Room EQ is free software under the GNU GPL v3 (or later). Factory microphone calibration files are fetched from Dayton Audio or miniDSP when you choose that option; you can import a calibration file by hand instead.

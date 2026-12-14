@@ -20,6 +20,7 @@ That writes `RoomEq-debug.apk` in the repository root. With Podman on `PATH`, `m
 
 ```bash
 make test          # :measure:test and :app:testDebugUnitTest
+make release-apk   # RoomEq-release.apk (:app:assembleRelease)
 make gradle-apk    # host Gradle only, even when Podman is installed
 make image         # rebuild the toolchain image and replace the container
 make dev-shell     # bash in the persistent container
@@ -30,12 +31,14 @@ make clean
 ```bash
 export JAVA_HOME=/path/to/jdk-21
 echo "sdk.dir=/path/to/Android/Sdk" > local.properties
-./gradlew :measure:test :app:assembleDebug
+./gradlew :measure:test :app:assembleDebug :app:assembleRelease
 ```
 
-GitHub Actions runs the same tests and `assembleDebug` on every push and pull request, then uploads `RoomEq-debug.apk` as the `RoomEq-debug` artefact.
+GitHub Actions runs the same tests plus `assembleDebug` and `assembleRelease` on every push and pull request, then uploads both root APKs as artefacts.
 
-Debug APKs are signed with `keystore/debug.keystore` so Podman, host Gradle, and CI produce the same signature. Android then replaces the installed app without wiping preferences. A build signed with a different key still requires uninstall first; that includes every APK produced before this keystore was pinned.
+Debug and (by default) release APKs are signed with `keystore/debug.keystore` so Podman, host Gradle, and CI produce the same signature. Android then replaces the installed app without wiping preferences. A build signed with a different key still requires uninstall first; that includes every APK produced before this keystore was pinned. For a private production keystore set `ROOMEQ_RELEASE_STORE_FILE`, `ROOMEQ_RELEASE_STORE_PASSWORD`, `ROOMEQ_RELEASE_KEY_ALIAS`, and `ROOMEQ_RELEASE_KEY_PASSWORD`. F-Droid rebuilds from source and signs with its own key.
+
+Store listing text and graphics for F-Droid live under `fastlane/metadata/android/en-US/`.
 
 `local.properties` is not part of the source tree.
 

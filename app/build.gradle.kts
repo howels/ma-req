@@ -23,6 +23,24 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // Optional production key: set ROOMEQ_RELEASE_STORE_FILE (and related
+        // env vars) for a private release keystore. Without them, release uses
+        // the pinned debug key so local and CI APKs stay installable. F-Droid
+        // rebuilds from source and signs with its own key.
+        create("release") {
+            val store = System.getenv("ROOMEQ_RELEASE_STORE_FILE")
+            if (!store.isNullOrBlank()) {
+                storeFile = rootProject.file(store)
+                storePassword = System.getenv("ROOMEQ_RELEASE_STORE_PASSWORD")
+                keyAlias = System.getenv("ROOMEQ_RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("ROOMEQ_RELEASE_KEY_PASSWORD")
+            } else {
+                storeFile = rootProject.file("keystore/debug.keystore")
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
@@ -31,6 +49,8 @@ android {
         }
         release {
             isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
