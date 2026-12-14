@@ -334,8 +334,8 @@ def crop_for_fdroid(src: Path, dest: Path) -> None:
     width, height = image.size
     max_height = int(width * MAX_ASPECT)
     if height > max_height:
-        # Keep upper content for Setup; slightly favour the graph for Measure.
-        top = (height - max_height) // 5 if dest.name == "1.png" else 0
+        # Keep the status strip and title; Measure framing already scrolls the graph in.
+        top = 0
         image = image.crop((0, top, width, top + max_height))
     dest.parent.mkdir(parents=True, exist_ok=True)
     image.save(dest, optimize=True)
@@ -368,11 +368,33 @@ def capture_measure(env: dict[str, str], serial: str, raw: Path) -> None:
         direction="up",
         attempts=14,
     )
+    # Pull the title back into the first viewport. The status strip and Setup
+    # summary pushed the graph down; store crop needs MA-REQ + the plot.
+    size = adb_serial(env, serial, "shell", "wm", "size")
+    match = re.search(r"(\d+)x(\d+)", size)
+    width, height = (1080, 2400) if not match else (int(match.group(1)), int(match.group(2)))
+    x = width // 2
+    for _ in range(8):
+        t = texts(dump_ui(env, serial))
+        has_graph = any(
+            "Desired" in item or "Delay" in item or "Example graph" in item for item in t
+        )
+        has_title = "MA-REQ" in t or "Current setup" in t
+        if has_graph and has_title and "Load example graph" not in t:
+            break
+        if has_graph and not has_title:
+            swipe(env, serial, x, int(height * 0.32), x, int(height * 0.68), 280)
+            time.sleep(0.3)
+            continue
+        if not has_graph:
+            swipe(env, serial, x, int(height * 0.68), x, int(height * 0.32), 280)
+            time.sleep(0.3)
+            continue
+        break
     t = texts(dump_ui(env, serial))
     if "Load example graph" in t:
-        # One more nudge so the debug control leaves the frame.
-        swipe(env, serial, 540, 1600, 540, 500, 350)
-        time.sleep(0.4)
+        swipe(env, serial, x, int(height * 0.72), x, int(height * 0.40), 300)
+        time.sleep(0.35)
         t = texts(dump_ui(env, serial))
     if not any(
         "Desired" in item or "Delay" in item or "Example graph" in item for item in t
