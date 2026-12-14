@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package audio.roomeq.sendspin
 
 import org.bouncycastle.crypto.modes.ChaCha20Poly1305

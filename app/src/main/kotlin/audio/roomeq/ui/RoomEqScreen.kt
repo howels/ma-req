@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package audio.roomeq.ui
 
 import android.Manifest
@@ -141,6 +142,21 @@ fun RoomEqScreen(vm: MeasurementViewModel = viewModel(
             vm.showError(e.message ?: "Could not save the APO preset")
         }
     }
+    val saveCalibration = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = vm.calibrationExportText()
+        if (text.isBlank()) {
+            vm.showError("No calibration loaded to export")
+            return@rememberLauncherForActivityResult
+        }
+        try {
+            val stream = context.contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Could not open the file")
+            stream.use { it.write(text.toByteArray(StandardCharsets.UTF_8)) }
+        } catch (e: Exception) {
+            vm.showError(e.message ?: "Could not export the calibration file")
+        }
+    }
 
     Scaffold(
         bottomBar = {
@@ -192,6 +208,10 @@ fun RoomEqScreen(vm: MeasurementViewModel = viewModel(
                         if (granted) vm.refreshInputs() else requestMic.launch(Manifest.permission.RECORD_AUDIO)
                     },
                     pickCalibration = { pickCalibration.launch("*/*") },
+                    exportCalibration = {
+                        val name = state.calibrationExportName.ifBlank { "roomeq_calibration.txt" }
+                        saveCalibration.launch(name)
+                    },
                 )
             }
             Spacer(Modifier.height(16.dp))
@@ -250,7 +270,7 @@ private fun MeasureTab(
             state.selectedInputId != null && state.selectedMic != null
         PrimaryButton(
             onClick = vm::measure,
-            enabled = !state.busy && ready,
+            enabled = !state.busy && !state.fetchingCalibration && ready,
         ) { Text(stringResource(R.string.measure)) }
         if (!ready) {
             Text(
@@ -449,6 +469,7 @@ private fun SetupTab(
     keyboardHide: () -> Unit,
     requestMic: () -> Unit,
     pickCalibration: () -> Unit,
+    exportCalibration: () -> Unit,
 ) {
     Text(stringResource(R.string.tab_setup), style = MaterialTheme.typography.headlineMedium)
     StatusBanner(state)
@@ -761,7 +782,11 @@ private fun SetupTab(
     if (input != null && state.selectedMic != null && !state.editingMicrophone) {
         Text(input.name)
         Text(state.selectedMic!!.title)
-        FactoryCalibrationFields(state = state, vm = vm)
+        FactoryCalibrationFields(
+            state = state,
+            vm = vm,
+            exportCalibration = exportCalibration,
+        )
         TextButton(onClick = vm::editMicrophone, enabled = !state.busy) {
             Text(stringResource(R.string.change_microphone))
         }
@@ -795,15 +820,29 @@ private fun SetupTab(
                 vm = vm,
             )
         }
-        FactoryCalibrationFields(state = state, vm = vm)
+        FactoryCalibrationFields(
+            state = state,
+            vm = vm,
+            exportCalibration = exportCalibration,
+        )
         SecondaryOutlineButton(onClick = pickCalibration, enabled = !state.busy && !state.fetchingCalibration) {
             Text(if (state.calibrationLabel.isEmpty()) "Import calibration file" else state.calibrationLabel)
         }
-        Text(
-            stringResource(R.string.cal_help),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        // FactoryCalibrationFields already offers store/export for Dayton/miniDSP models.
+        if (state.selectedMic?.hasFactoryLookup() != true) {
+            CalibrationExportRow(
+                state = state,
+                vm = vm,
+                exportCalibration = exportCalibration,
+                showImportHint = true,
+            )
+        } else {
+            Text(
+                stringResource(R.string.cal_help),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
     }
 
@@ -813,6 +852,7 @@ private fun SetupTab(
 private fun FactoryCalibrationFields(
     state: RoomEqUiState,
     vm: MeasurementViewModel,
+    exportCalibration: () -> Unit,
 ) {
     val mic = state.selectedMic ?: return
     if (!mic.hasFactoryLookup()) return
@@ -831,6 +871,11 @@ private fun FactoryCalibrationFields(
     ) {
         Text(stringResource(R.string.cal_fetch))
     }
+    Text(
+        stringResource(R.string.cal_fetch_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     if (state.calibrationLabel.isNotEmpty()) {
         Text(
             state.calibrationLabel,
@@ -838,11 +883,62 @@ private fun FactoryCalibrationFields(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    if (state.calibrationFromOffline) {
+        Text(
+            stringResource(R.string.cal_offline_ready),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    CalibrationExportRow(
+        state = state,
+        vm = vm,
+        exportCalibration = exportCalibration,
+        showImportHint = false,
+    )
     Text(
         stringResource(R.string.cal_serial_help),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+@Composable
+private fun CalibrationExportRow(
+    state: RoomEqUiState,
+    vm: MeasurementViewModel,
+    exportCalibration: () -> Unit,
+    showImportHint: Boolean,
+) {
+    if (state.calibrationLabel.isEmpty()) {
+        if (showImportHint) {
+            Text(
+                stringResource(R.string.cal_help),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    SecondaryOutlineButton(
+        onClick = vm::storeCalibrationOffline,
+        enabled = !state.busy && !state.fetchingCalibration && state.micSerial.isNotBlank(),
+    ) {
+        Text(stringResource(R.string.cal_store_offline))
+    }
+    SecondaryOutlineButton(
+        onClick = exportCalibration,
+        enabled = !state.busy && !state.fetchingCalibration,
+    ) {
+        Text(stringResource(R.string.cal_export))
+    }
+    if (showImportHint) {
+        Text(
+            stringResource(R.string.cal_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable

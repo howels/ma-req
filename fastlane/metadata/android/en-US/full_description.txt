@@ -15,9 +15,12 @@ Room EQ measures a listening room through a Music Assistant player and a calibra
 <b>Sendspin pairing</b>
 By default the app finishes player setup with the same Music Assistant login used to connect. You can turn automatic pairing off and paste the pairing token in Music Assistant instead. After pairing, the phone stores a long-term secret and reconnects without pairing again.
 
+<b>Microphone calibration</b>
+Import a Room EQ Wizard–style .txt by hand (fully offline). Optionally tap Download factory calibration to fetch the file for your serial from support.daytonaudio.com (Dayton iMM-6 / UMM-6) or www.minidsp.com (UMIK 0-degree). That step is opt-in and contacts a non-free manufacturer site once; the app then stores the file for offline reuse and can export it to local storage. Manufacturer calibration files are copyrighted and are not redistributed with the app.
+
 <b>Requirements</b>
 • Music Assistant on the same network (or reachable over TLS)
 • A USB measurement microphone for accurate results
 • Android 8.0 or later
 
-Room EQ is free software under the GNU GPL v3 (or later). Factory microphone calibration files are fetched from Dayton Audio or miniDSP when you choose that option; you can import a calibration file by hand instead.
+Room EQ is free software under the GNU GPL v3 (or later).

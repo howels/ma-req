@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package audio.roomeq
 
 import android.Manifest
@@ -52,9 +53,11 @@ import audio.roomeq.measure.deviationBetween
 import audio.roomeq.measure.deviationFromTarget
 import audio.roomeq.measure.equalizerApoPreset
 import audio.roomeq.measure.identifyCalibrationMic
+import audio.roomeq.cal.CalibrationStore
 import audio.roomeq.cal.FactoryCalibrationClient
 import audio.roomeq.measure.curveAt
 import audio.roomeq.measure.factoryCalibrationUrl
+import audio.roomeq.measure.hasFactoryLookup
 import audio.roomeq.measure.requireFactoryCalibrationText
 import audio.roomeq.measure.withSerialComment
 import audio.roomeq.measure.predictedSpectrum
@@ -115,8 +118,12 @@ data class RoomEqUiState(
     val inputs: List<MicInput> = emptyList(),
     val selectedInputId: Int? = null,
     val calibrationLabel: String = "",
+    /** Suggested SAF file name when exporting the loaded calibration `.txt`. */
+    val calibrationExportName: String = "",
     val micSerial: String = "",
     val fetchingCalibration: Boolean = false,
+    /** True when the active curve came from app-private offline storage. */
+    val calibrationFromOffline: Boolean = false,
     val selectedMic: CalibrationMic? = null,
     val detectedMic: CalibrationMic? = null,
     val showMicChoices: Boolean = false,
@@ -176,7 +183,9 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     private val mic = MicRecorder(app)
     private val discovery = MassDiscovery(app)
     private var calibration: MicCalibration? = null
+    private var calibrationText: String = ""
     private val factoryCalibration = FactoryCalibrationClient()
+    private val calibrationStore = CalibrationStore(app)
     private var measureJob: Job? = null
     private var sendspinPresenceJob: Job? = null
     private var sendspinPresenceUplink: SendspinSourceClient? = null
@@ -191,8 +200,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         if (savedCalibration != null) {
             try {
                 calibration = MicCalibration.parse(savedCalibration)
+                calibrationText = savedCalibration
             } catch (_: Exception) {
                 calibration = null
+                calibrationText = ""
             }
         }
         val savedPlayer = prefs.getString("player", null)
@@ -223,7 +234,12 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             sweepSource = SweepSourcePrefs.read { key, default -> prefs.getString(key, default) },
             massSweepUri = prefs.getString(SweepSource.MASS_URI_PREF_KEY, "").orEmpty(),
             calibrationLabel = calibrationLabel(calibration),
+            calibrationExportName = calibrationStore.exportFileName(
+                null,
+                prefs.getString("mic_serial", null) ?: calibration?.serial,
+            ),
             micSerial = prefs.getString("mic_serial", "").orEmpty(),
+            calibrationFromOffline = false,
             preset = remembered?.apoText.orEmpty(),
             presetName = if (remembered == null) "" else apoFileName(null),
             refineLabel = remembered?.let { presetLabel(it) }.orEmpty(),
@@ -516,6 +532,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             val input = inputs.firstOrNull { it.id == selected }
             if (input == null) next else next.withDetectedMic(input)
         }
+        maybeReloadOfflineCalibration()
     }
 
     fun selectInput(id: Int) {
@@ -525,6 +542,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             val ready = next.selectedMic != null
             next.copy(editingMicrophone = !ready)
         }
+        maybeReloadOfflineCalibration()
     }
 
     fun chooseMic(mic: CalibrationMic) {
@@ -538,8 +556,11 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 showMicChoices = false,
                 editingMicrophone = false,
                 error = null,
-                calibrationLabel = appliedCalibrationLabel(mic),
+                calibrationExportName = calibrationStore.exportFileName(mic, it.micSerial),
             )
+        }
+        if (!tryLoadOfflineCalibration(mic, _state.value.micSerial)) {
+            clearActiveCalibration(keepSerial = true)
         }
     }
 
@@ -549,9 +570,27 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateMicSerial(value: String) {
         prefs.edit().putString("mic_serial", value).apply()
-        _state.update { it.copy(micSerial = value, error = null) }
+        _state.update {
+            it.copy(
+                micSerial = value,
+                error = null,
+                calibrationExportName = calibrationStore.exportFileName(it.selectedMic, value),
+            )
+        }
+        val mic = _state.value.selectedMic
+        if (mic == null) return
+        if (!tryLoadOfflineCalibration(mic, value)) {
+            val activeSerial = calibration?.serial?.trim().orEmpty()
+            if (activeSerial.isNotEmpty() && activeSerial != value.trim()) {
+                clearActiveCalibration(keepSerial = true)
+            }
+        }
     }
 
+    /**
+     * Opt-in download from Dayton Audio or miniDSP. Contacts a non-free
+     * manufacturer host once; the text is then kept for offline use.
+     */
     fun fetchFactoryCalibration() {
         val snapshot = _state.value
         val mic = snapshot.selectedMic
@@ -566,26 +605,42 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = "This model has no manufacturer lookup. Import a .txt file.") }
             return
         }
-        _state.update { it.copy(fetchingCalibration = true, error = null, status = "Downloading factory calibration") }
+        _state.update {
+            it.copy(
+                fetchingCalibration = true,
+                error = null,
+                status = "Downloading factory calibration from the manufacturer",
+            )
+        }
         viewModelScope.launch {
             try {
                 val raw = withContext(Dispatchers.IO) { factoryCalibration.download(url) }
                 val body = requireFactoryCalibrationText(raw)
                 val stored = withSerialComment(body, snapshot.micSerial)
                 val parsedBody = MicCalibration.parse(stored)
+                val serial = parsedBody.serial ?: snapshot.micSerial.trim()
                 val parsed = parsedBody.copy(
                     source = CalibrationSource.Factory,
-                    serial = parsedBody.serial ?: snapshot.micSerial.trim(),
+                    serial = serial,
                     sourceLabel = mic.title,
                 )
-                calibration = parsed
-                prefs.edit().putString("calibration", stored).apply()
+                val offlineOk = applyCalibrationText(
+                    text = stored,
+                    parsed = parsed,
+                    mic = mic,
+                    serial = serial,
+                    fromOffline = false,
+                    persistOffline = true,
+                )
                 _state.update {
                     it.copy(
                         fetchingCalibration = false,
-                        status = "",
+                        status = if (offlineOk) {
+                            "Factory calibration stored for offline use"
+                        } else {
+                            "Factory calibration loaded. Store for offline use failed; export the file."
+                        },
                         error = null,
-                        calibrationLabel = calibrationLabel(parsed),
                     )
                 }
             } catch (e: Exception) {
@@ -600,6 +655,36 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Persist the active calibration into app-private offline storage. */
+    fun storeCalibrationOffline() {
+        val mic = _state.value.selectedMic
+        val serial = (_state.value.micSerial.ifBlank { calibration?.serial.orEmpty() }).trim()
+        val text = calibrationText
+        if (mic == null || serial.isEmpty() || text.isBlank()) {
+            _state.update {
+                it.copy(error = "Load or fetch a calibration with a serial number before storing offline")
+            }
+            return
+        }
+        try {
+            calibrationStore.save(mic, serial, text)
+            _state.update {
+                it.copy(
+                    calibrationFromOffline = true,
+                    status = "Calibration stored for offline use",
+                    error = null,
+                    calibrationExportName = calibrationStore.exportFileName(mic, serial),
+                )
+            }
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(error = e.message ?: "Could not store the calibration offline")
+            }
+        }
+    }
+
+    fun calibrationExportText(): String = calibrationText
+
     private fun calibrationFor(): MicCalibration? = calibration
 
     private fun appliedCalibrationLabel(mic: CalibrationMic?): String {
@@ -608,28 +693,122 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadCalibration(text: String) {
         try {
-            val parsed = MicCalibration.parse(text)
-            calibration = parsed
-            val serial = parsed.serial ?: _state.value.micSerial
-            prefs.edit()
-                .putString("calibration", withSerialComment(text, serial))
-                .putString("mic_serial", serial)
-                .apply()
-            _state.update {
-                it.copy(
-                    calibrationLabel = calibrationLabel(parsed),
-                    micSerial = serial,
-                    error = null,
-                )
-            }
+            val parsedBody = MicCalibration.parse(text)
+            val serial = parsedBody.serial ?: _state.value.micSerial.trim()
+            val stored = withSerialComment(text, serial)
+            val mic = _state.value.selectedMic
+            val parsed = parsedBody.copy(serial = serial.ifBlank { parsedBody.serial })
+            // Import updates the active curve only. Offline overwrite needs
+            // Store for offline use (or a factory download).
+            applyCalibrationText(
+                text = stored,
+                parsed = parsed,
+                mic = mic,
+                serial = serial,
+                fromOffline = false,
+                persistOffline = false,
+            )
         } catch (e: Exception) {
             _state.update { it.copy(error = e.message ?: "Could not read the calibration file") }
         }
     }
 
+    private fun maybeReloadOfflineCalibration() {
+        val snapshot = _state.value
+        val mic = snapshot.selectedMic ?: return
+        if (snapshot.micSerial.isBlank()) return
+        tryLoadOfflineCalibration(mic, snapshot.micSerial)
+    }
+
+    private fun tryLoadOfflineCalibration(mic: CalibrationMic, serial: String): Boolean {
+        val key = serial.trim()
+        if (key.isEmpty()) return false
+        val text = runCatching { calibrationStore.load(mic, key) }.getOrNull() ?: return false
+        return try {
+            val parsedBody = MicCalibration.parse(text)
+            val parsed = parsedBody.copy(
+                source = if (mic.hasFactoryLookup()) CalibrationSource.Factory else parsedBody.source,
+                serial = parsedBody.serial ?: key,
+                sourceLabel = parsedBody.sourceLabel ?: mic.title,
+            )
+            applyCalibrationText(
+                text = text,
+                parsed = parsed,
+                mic = mic,
+                serial = key,
+                fromOffline = true,
+                persistOffline = false,
+            )
+            _state.update {
+                it.copy(status = "Loaded stored offline calibration", error = null)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun clearActiveCalibration(keepSerial: Boolean) {
+        calibration = null
+        calibrationText = ""
+        prefs.edit().remove("calibration").apply()
+        _state.update {
+            it.copy(
+                calibrationLabel = "",
+                calibrationFromOffline = false,
+                calibrationExportName = calibrationStore.exportFileName(
+                    it.selectedMic,
+                    if (keepSerial) it.micSerial else null,
+                ),
+            )
+        }
+    }
+
+    /** @return true when an offline copy was written successfully (or not requested). */
+    private fun applyCalibrationText(
+        text: String,
+        parsed: MicCalibration,
+        mic: CalibrationMic?,
+        serial: String,
+        fromOffline: Boolean,
+        persistOffline: Boolean,
+    ): Boolean {
+        calibration = parsed
+        calibrationText = text
+        val editor = prefs.edit().putString("calibration", text)
+        if (serial.isNotBlank()) {
+            editor.putString("mic_serial", serial)
+        }
+        editor.apply()
+        var offlineOk = !persistOffline
+        if (persistOffline && mic != null && serial.isNotBlank()) {
+            offlineOk = runCatching {
+                calibrationStore.save(mic, serial, text)
+            }.isSuccess
+        }
+        val fromStore = mic != null &&
+            serial.isNotBlank() &&
+            calibrationStore.has(mic, serial)
+        _state.update {
+            it.copy(
+                calibrationLabel = calibrationLabel(parsed),
+                calibrationExportName = calibrationStore.exportFileName(mic, serial),
+                micSerial = serial.ifBlank { it.micSerial },
+                calibrationFromOffline = fromOffline || fromStore,
+                error = null,
+            )
+        }
+        return offlineOk
+    }
+
     fun measure() {
         val snapshot = _state.value
-        if (snapshot.busy) return
+        if (snapshot.busy || snapshot.fetchingCalibration) {
+            if (snapshot.fetchingCalibration) {
+                _state.update { it.copy(error = "Wait for the factory calibration download to finish") }
+            }
+            return
+        }
         val player = snapshot.players.firstOrNull { it.id == snapshot.selectedPlayerId }
         val input = snapshot.inputs.firstOrNull { it.id == snapshot.selectedInputId }
         if (!snapshot.connected || player == null) {
@@ -649,15 +828,21 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        val calibrationSnapshot = calibration
         measureJob?.cancel()
         measureJob = viewModelScope.launch {
-            runMeasurement(player, input, snapshot)
+            runMeasurement(player, input, snapshot, calibrationSnapshot)
         }
     }
 
     fun review() {
         val snapshot = _state.value
-        if (snapshot.busy) return
+        if (snapshot.busy || snapshot.fetchingCalibration) {
+            if (snapshot.fetchingCalibration) {
+                _state.update { it.copy(error = "Wait for the factory calibration download to finish") }
+            }
+            return
+        }
         val player = snapshot.players.firstOrNull { it.id == snapshot.selectedPlayerId }
         val input = snapshot.inputs.firstOrNull { it.id == snapshot.selectedInputId }
         val original = snapshot.result
@@ -669,14 +854,19 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(showMicChoices = true, error = "Choose the microphone model") }
             return
         }
+        val calibrationSnapshot = calibration
         measureJob?.cancel()
         measureJob = viewModelScope.launch {
-            runReview(player, input, snapshot, original)
+            runReview(player, input, snapshot, original, calibrationSnapshot)
         }
     }
 
     fun refine() {
         val snapshot = _state.value
+        if (snapshot.fetchingCalibration) {
+            _state.update { it.copy(error = "Wait for the factory calibration download to finish") }
+            return
+        }
         if (snapshot.busy) return
         val player = snapshot.players.firstOrNull { it.id == snapshot.selectedPlayerId }
         val input = snapshot.inputs.firstOrNull { it.id == snapshot.selectedInputId }
@@ -698,9 +888,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = app.getString(R.string.refine_stopped_hold)) }
             return
         }
+        val calibrationSnapshot = calibration
         measureJob?.cancel()
         measureJob = viewModelScope.launch {
-            runRefine(player, input, snapshot, remembered)
+            runRefine(player, input, snapshot, remembered, calibrationSnapshot)
         }
     }
 
@@ -727,7 +918,12 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
 
     fun showError(message: String) = _state.update { it.copy(error = message) }
 
-    private suspend fun runMeasurement(player: PlayerSummary, input: MicInput, snapshot: RoomEqUiState) {
+    private suspend fun runMeasurement(
+        player: PlayerSummary,
+        input: MicInput,
+        snapshot: RoomEqUiState,
+        micCalibration: MicCalibration?,
+    ) {
         var server: SweepHttpServer? = null
         var bypassed = false
         var dspSnapshot: JSONObject? = null
@@ -778,7 +974,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(status = "Fitting the equaliser") }
             val options = analysisOptions(snapshot)
             val result = withContext(Dispatchers.Default) {
-                analyse(session.capture.samples, session.stimulus, calibrationFor(), options)
+                analyse(session.capture.samples, session.stimulus, micCalibration, options)
             }
             val notes = captureNotes(result.warnings, input, snapshot.selectedMic, session.capture.sourceName)
             val preset = equalizerApoPreset(result.bands, result.preampDb)
@@ -861,6 +1057,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         input: MicInput,
         snapshot: RoomEqUiState,
         original: AnalysisResult,
+        micCalibration: MicCalibration?,
     ) {
         var server: SweepHttpServer? = null
         var played = false
@@ -892,7 +1089,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(status = "Comparing the equalised response") }
             val options = analysisOptions(snapshot)
             val captured = withContext(Dispatchers.Default) {
-                spectrumOf(session.capture.samples, session.stimulus, calibrationFor(), options)
+                spectrumOf(session.capture.samples, session.stimulus, micCalibration, options)
             }
             val residual = deviationFromTarget(
                 captured.measured,
@@ -960,6 +1157,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         input: MicInput,
         snapshot: RoomEqUiState,
         remembered: RememberedApo,
+        micCalibration: MicCalibration?,
     ) {
         var server: SweepHttpServer? = null
         var bypassed = false
@@ -1002,7 +1200,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(status = app.getString(R.string.refine_comparing)) }
             val options = analysisOptions(snapshot).copy(target = remembered.target)
             val captured = withContext(Dispatchers.Default) {
-                spectrumOf(session.capture.samples, session.stimulus, calibrationFor(), options)
+                spectrumOf(session.capture.samples, session.stimulus, micCalibration, options)
             }
             if (captured.impulseContrastDb < 20.0) {
                 val notes = captureNotes(captured.warnings, input, snapshot.selectedMic, session.capture.sourceName)

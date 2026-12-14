@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package audio.roomeq
 
 import org.junit.jupiter.api.Assertions.assertFalse
