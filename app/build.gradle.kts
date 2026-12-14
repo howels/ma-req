@@ -75,4 +75,5 @@ dependencies {
     implementation(libs.coroutines.android)
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit.jupiter)
+    testImplementation(libs.json)
 }

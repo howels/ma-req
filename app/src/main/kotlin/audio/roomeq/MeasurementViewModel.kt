@@ -65,6 +65,7 @@ import audio.roomeq.measure.stereoFlac
 import audio.roomeq.measure.targetCurveName
 import audio.roomeq.measure.withEqualiser
 import audio.roomeq.sendspin.SENDSPIN_SAMPLE_RATES
+import audio.roomeq.sendspin.SOURCE_ALLOW_TIMEOUT_MS
 import audio.roomeq.sendspin.SendspinCredentials
 import audio.roomeq.sendspin.SendspinDeviceInfo
 import audio.roomeq.sendspin.SendspinLink
@@ -74,6 +75,7 @@ import audio.roomeq.sendspin.liveInputUri
 import audio.roomeq.sendspin.newSendspinCredentials
 import audio.roomeq.sendspin.requireSendspinSampleRate
 import audio.roomeq.sendspin.sendspinCredentialsFromStored
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -90,7 +92,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.min
 
 data class RoomEqUiState(
@@ -149,6 +150,8 @@ data class RoomEqUiState(
     val sendspinPairingToken: String = "",
     val sendspinLiveUri: String = "",
     val sendspinPaired: Boolean = false,
+    /** When true, Setup drives Music Assistant pairing over the API login. */
+    val sendspinAutoPair: Boolean = true,
 )
 
 class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
@@ -236,6 +239,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             sendspinLiveUri = prefs.getString(SweepSource.SENDSPIN_URI_PREF_KEY, "").orEmpty(),
             sendspinPaired = prefs.getString("sendspin_pairing_records", null)
                 ?.let { it != "[]" && it.isNotBlank() } == true,
+            sendspinAutoPair = prefs.getBoolean(SENDSPIN_AUTO_PAIR_PREF, true),
         )
         if (sweepSource == SweepSource.Sendspin) {
             refreshSendspinPairingState()
@@ -360,6 +364,16 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             _state.value.sweepSource == SweepSource.Sendspin &&
             _state.value.connected
         ) {
+            startSendspinPresence()
+        }
+    }
+
+    fun setSendspinAutoPair(enabled: Boolean) {
+        prefs.edit().putBoolean(SENDSPIN_AUTO_PAIR_PREF, enabled).apply()
+        _state.update { it.copy(sendspinAutoPair = enabled) }
+        // Restart presence so an in-flight config/players/setup cancels when
+        // auto-pair is turned off, and so enabling starts the API walk again.
+        if (_state.value.sweepSource == SweepSource.Sendspin && _state.value.connected) {
             startSendspinPresence()
         }
     }
@@ -1297,9 +1311,13 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 link = opened
                 _state.update { it.copy(sendspinStatus = SendspinStatus.AWAITING_ALLOW) }
-                opened.awaitReady { status ->
-                    _state.update { it.copy(sendspinStatus = status) }
-                }
+                awaitSendspinReady(
+                    link = opened,
+                    credentials = credentials,
+                    onStatus = { status ->
+                        _state.update { it.copy(sendspinStatus = status) }
+                    },
+                )
                 _state.update { it.copy(sendspinStatus = opened.status) }
             }
             val active = link!!
@@ -1363,6 +1381,98 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Wait for Music Assistant to activate `source@v1`, while pairing through
+     * the authenticated API so the operator does not leave the app.
+     *
+     * Auto-pair failures stick on [onStatus] until the source becomes ready;
+     * Noise [awaitReady] status must not wipe the permission/token fallback text.
+     */
+    private suspend fun awaitSendspinReady(
+        link: SendspinLink,
+        credentials: SendspinCredentials,
+        timeoutMs: Long = SOURCE_ALLOW_TIMEOUT_MS,
+        onStatus: (String) -> Unit,
+    ) {
+        var stickyFailure: String? = null
+        val publish: (String) -> Unit = { status ->
+            val failed = stickyFailure
+            when {
+                link.isSourceReady -> {
+                    stickyFailure = null
+                    onStatus(status)
+                }
+                failed != null &&
+                    (
+                        status == SendspinStatus.AWAITING_ALLOW ||
+                            status == SendspinStatus.INACTIVE ||
+                            status == SendspinStatus.PAIRING
+                        ) -> onStatus(failed)
+                else -> onStatus(status)
+            }
+        }
+        coroutineScope {
+            val pairJob = launch(Dispatchers.IO) {
+                if (_state.value.sendspinAutoPair) {
+                    runSendspinAutoPair(credentials) { status ->
+                        if (
+                            status != SendspinStatus.AUTO_PAIRING &&
+                            status != SendspinStatus.AWAITING_ALLOW &&
+                            status != SendspinStatus.PAIRING
+                        ) {
+                            stickyFailure = status
+                        }
+                        publish(status)
+                    }
+                }
+            }
+            try {
+                link.awaitReady(timeoutMs = timeoutMs, onStatus = publish)
+            } finally {
+                pairJob.cancel()
+            }
+        }
+    }
+
+    private suspend fun runSendspinAutoPair(
+        credentials: SendspinCredentials,
+        onStatus: (String) -> Unit,
+    ) {
+        if (!_state.value.sendspinAutoPair) return
+        val playerId = credentials.identity.clientId
+        try {
+            onStatus(SendspinStatus.AUTO_PAIRING)
+            val player = client.awaitPlayer(playerId)
+            if (!_state.value.sendspinAutoPair) return
+            val needsSetup = player.optBoolean("needs_setup")
+            val hasSetup = player.optBoolean("has_setup_flow")
+            val available = player.optBoolean("available")
+            if (!needsSetup && available) {
+                refreshSendspinPairingState()
+                return
+            }
+            if (!needsSetup && !hasSetup) {
+                refreshSendspinPairingState()
+                return
+            }
+            if (!_state.value.sendspinAutoPair) return
+            client.pairSendspinSource(playerId, credentials.pairingToken())
+            refreshSendspinPairingState()
+            onStatus(SendspinStatus.AWAITING_ALLOW)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (credentials.records.isNotEmpty()) {
+                // Local long-term secret already exists; activation may still succeed.
+                onStatus(SendspinStatus.AWAITING_ALLOW)
+                return
+            }
+            onStatus(
+                e.message?.takeIf { it.isNotBlank() } ?: SendspinStatus.AUTO_PAIR_FAILED,
+            )
+        }
+    }
+
     private fun startSendspinPresence() {
         stopSendspinPresence()
         val snapshot = _state.value
@@ -1420,8 +1530,9 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 }
-                // Long window: the operator pairs from the Music Assistant UI.
-                opened.awaitReady(
+                awaitSendspinReady(
+                    link = opened,
+                    credentials = credentials,
                     timeoutMs = 30 * 60 * 1_000L,
                     onStatus = publishPresenceStatus,
                 )
@@ -1793,6 +1904,8 @@ private fun sendspinDeviceInfo(app: Application): SendspinDeviceInfo {
         softwareVersion = version.ifBlank { "debug" },
     )
 }
+
+private const val SENDSPIN_AUTO_PAIR_PREF = "sendspin_auto_pair"
 
 private fun connectErrorMessage(error: Exception): String {
     val raw = error.message.orEmpty()

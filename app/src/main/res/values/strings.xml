@@ -56,9 +56,12 @@
     <string name="refine_stopped_hold">Refinement is stopped. Measure again to start a new preset.</string>
     <string name="sweep_source_help">Phone HTTP FLAC is the default. Sendspin sends the sweep to Music Assistant as a client uplink. The phone is not a Sendspin server. Selecting Sendspin keeps a connection open so Music Assistant can see this phone.</string>
     <string name="sendspin_device_name">Music Assistant name</string>
-    <string name="sendspin_device_name_help">Players and the Live Input both use this name. Keep Setup open with Sendspin selected so the phone stays on port 8927. Under Players open this device → Start setup → Pair device (paste the token) or Connect unpaired with audio input. Then play it from Browse → Sendspin Source / Live Inputs.</string>
+    <string name="sendspin_device_name_help">Players and the Live Input both use this name. Keep Setup open with Sendspin selected so the phone stays on port 8927. Then play the live input from Browse → Sendspin Source.</string>
+    <string name="sendspin_auto_pair">Pair automatically with Music Assistant</string>
+    <string name="sendspin_auto_pair_help">Uses the same login as Connect to finish setup in Music Assistant. Turn this off to pair only with the token below.</string>
     <string name="sendspin_pairing_token">Pairing token</string>
-    <string name="sendspin_pairing_help">Keep this screen open so the phone stays connected. In Music Assistant under Players, open the device with this name, then Pair device and paste the token.</string>
+    <string name="sendspin_pairing_help">Keep this screen open. The app pairs with Music Assistant using the same login as Connect. The token is a fallback if automatic pairing is not allowed for that account.</string>
+    <string name="sendspin_pairing_help_manual">Keep this screen open. In Music Assistant under Players, open this device, choose Pair device, and paste the token.</string>
     <string name="sendspin_paired">Paired with Music Assistant. Measure can reconnect with the stored secret. Play the live input from Browse.</string>
     <string name="sendspin_live_uri">Live input URI (optional)</string>
     <string name="sendspin_live_uri_help">Leave blank to use this phone’s Sendspin live input. Set a Music Assistant live-input URI only when you need to select a different source by hand.</string>

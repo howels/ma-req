@@ -3,6 +3,7 @@ package audio.roomeq.mass
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -192,6 +193,107 @@ class MusicAssistantClient {
     suspend fun sendspinInstanceId(): String {
         val id = parseSendspinInstanceId(command("config/providers").opt("result"))
         return id ?: throw MusicAssistantException(SendspinStatus.NO_PROVIDER)
+    }
+
+    /**
+     * Wait until Music Assistant lists the Sendspin client [playerId]
+     * (the phone's `client_id`). Returns the player object from `players/all`.
+     */
+    suspend fun awaitPlayer(playerId: String, timeoutMs: Long = 60_000): JSONObject {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (true) {
+            val result = command("players/all").optJSONArray("result") ?: JSONArray()
+            findPlayerObject(result, playerId)?.let { return it }
+            if (System.nanoTime() >= deadline) {
+                throw MusicAssistantException(
+                    "Music Assistant did not list this phone as a Sendspin player in time.",
+                )
+            }
+            delay(1_000)
+        }
+    }
+
+    /**
+     * Drive `config/players/setup` for a Sendspin source using the app's
+     * pairing token. Uses the same authenticated API session as the rest of
+     * the app, so the operator does not leave Room EQ to paste the token.
+     *
+     * Requires a Music Assistant credential with player-config write scope
+     * (a normal long-lived Profile token has it).
+     */
+    suspend fun pairSendspinSource(
+        playerId: String,
+        pairingToken: String,
+        timeoutMs: Long = 90_000,
+    ) {
+        require(pairingToken.isNotBlank()) { "Pairing token is empty." }
+        var step = command(
+            "config/players/setup",
+            JSONObject().put("player_id", playerId),
+        ).optJSONObject("result")
+            ?: throw MusicAssistantException("Music Assistant returned no setup step.")
+        setupFlowAbortReason(step)?.let { reason ->
+            if (setupFlowAbortIsSettled(reason)) return
+            throw MusicAssistantException("Sendspin setup aborted ($reason).")
+        }
+        if (setupFlowFinished(step)) return
+        var flowId = step.optString("flow_id")
+        if (flowId.isBlank()) {
+            throw MusicAssistantException("Music Assistant setup step had no flow_id.")
+        }
+        // Progress waits on Noise pairing and can last many seconds; bound by
+        // wall clock, not a small form-step count.
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        var formSteps = 0
+        while (true) {
+            if (System.nanoTime() >= deadline) {
+                throw MusicAssistantException("Sendspin setup did not finish.")
+            }
+            when (step.optString("type")) {
+                "finish", "create_entry" -> return
+                "abort" -> {
+                    val reason = setupFlowAbortReason(step) ?: "aborted"
+                    if (setupFlowAbortIsSettled(reason)) return
+                    throw MusicAssistantException("Sendspin setup aborted ($reason).")
+                }
+                "progress" -> {
+                    delay(500)
+                    step = command(
+                        "config/flows/get",
+                        JSONObject().put("flow_id", flowId),
+                    ).optJSONObject("result")
+                        ?: throw MusicAssistantException("Music Assistant setup progress was empty.")
+                }
+                "form" -> {
+                    if (++formSteps > 20) {
+                        throw MusicAssistantException("Sendspin setup did not finish.")
+                    }
+                    val values = valuesForSendspinSetupStep(step, pairingToken)
+                    step = command(
+                        "config/flows/submit",
+                        JSONObject().put("flow_id", flowId).put("values", values),
+                    ).optJSONObject("result")
+                        ?: throw MusicAssistantException("Music Assistant setup submit returned no step.")
+                    val nextFlow = step.optString("flow_id")
+                    if (nextFlow.isNotBlank()) flowId = nextFlow
+                    setupFlowAbortReason(step)?.let { reason ->
+                        if (setupFlowAbortIsSettled(reason)) return
+                        throw MusicAssistantException("Sendspin setup aborted ($reason).")
+                    }
+                    if (setupFlowFinished(step)) return
+                    val errors = step.optJSONObject("errors")
+                    if (errors != null && errors.length() > 0) {
+                        val base = errors.optString("base").ifBlank {
+                            errors.optString("pairing_token").ifBlank { errors.toString() }
+                        }
+                        throw MusicAssistantException("Sendspin pairing failed ($base).")
+                    }
+                }
+                else -> throw MusicAssistantException(
+                    "Unexpected Sendspin setup step (${step.optString("type")}).",
+                )
+            }
+        }
     }
 
     suspend fun dspConfig(playerId: String): JSONObject {

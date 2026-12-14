@@ -20,9 +20,11 @@ object SendspinStatus {
     const val INACTIVE =
         "Sendspin source is inactive until Music Assistant pairs this phone or allows its audio input."
     const val AWAITING_ALLOW =
-        "Waiting for Music Assistant to pair this phone or allow its audio input. Under Players open “Room EQ (…)”, then Pair device or Connect unpaired with audio input."
+        "Waiting for Music Assistant to activate this phone’s Sendspin source after pairing."
     const val PAIRING =
-        "Pairing with Music Assistant. Keep this phone on the network until pairing finishes."
+        "Exchanging the Sendspin pairing secret with Music Assistant…"
+    const val AUTO_PAIRING =
+        "Pairing with Music Assistant using this app’s login. Keep Setup open until it finishes."
     const val PRESENCE_CONNECTING =
         "Connecting Sendspin so Music Assistant can see this phone under Players…"
     const val PRESENCE_FAILED =
@@ -37,9 +39,11 @@ object SendspinStatus {
     const val NO_PROVIDER =
         "Music Assistant has no Sendspin provider, so the live input cannot be selected."
     const val NOT_STARTED =
-        "Music Assistant did not start the Sendspin live input. Pair this phone in Music Assistant (or allow its audio input), then measure again."
+        "Music Assistant did not start the Sendspin live input. Pair this phone, then measure again."
     const val FILE_UNAVAILABLE =
         "A Music Assistant-hosted sweep file is not available in this build."
+    const val AUTO_PAIR_FAILED =
+        "Automatic pairing failed. The Music Assistant login needs permission to configure players, or pair manually with the token below."
 }
 
 /** Rates a Sendspin server must accept for PCM. */

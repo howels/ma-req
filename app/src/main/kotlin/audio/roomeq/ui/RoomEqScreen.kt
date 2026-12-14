@@ -660,6 +660,17 @@ private fun SetupTab(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        ToggleRow(
+            stringResource(R.string.sendspin_auto_pair),
+            state.sendspinAutoPair,
+            !state.busy,
+            vm::setSendspinAutoPair,
+        )
+        Text(
+            stringResource(R.string.sendspin_auto_pair_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Text(
             stringResource(R.string.sendspin_pairing_token),
             style = MaterialTheme.typography.labelLarge,
@@ -673,8 +684,10 @@ private fun SetupTab(
         Text(
             if (state.sendspinPaired) {
                 stringResource(R.string.sendspin_paired)
-            } else {
+            } else if (state.sendspinAutoPair) {
                 stringResource(R.string.sendspin_pairing_help)
+            } else {
+                stringResource(R.string.sendspin_pairing_help_manual)
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
