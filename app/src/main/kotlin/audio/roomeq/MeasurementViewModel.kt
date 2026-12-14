@@ -19,6 +19,7 @@ import audio.roomeq.audio.Capture
 import audio.roomeq.audio.MicInput
 import audio.roomeq.audio.MicRecorder
 import audio.roomeq.audio.dspWithEnabled
+import audio.roomeq.audio.dspWithParametricEq
 import audio.roomeq.audio.preferredSampleRate
 import audio.roomeq.audio.sweepEndpoint
 import audio.roomeq.export.ApoMemory
@@ -154,13 +155,18 @@ data class RoomEqUiState(
     val achievable: Deviation? = null,
     val refineStatus: String = "",
     val resultPlayerId: String? = null,
-    val sendspinDeviceName: String = "Room EQ",
+    val sendspinDeviceName: String = "MA-REQ",
     val sendspinStatus: String = "",
     val sendspinPairingToken: String = "",
     val sendspinLiveUri: String = "",
     val sendspinPaired: Boolean = false,
     /** When true, Setup drives Music Assistant pairing over the API login. */
     val sendspinAutoPair: Boolean = true,
+    /** Account may call `config/players/dsp/save` on Music Assistant. */
+    val canApplyDsp: Boolean = false,
+    /** After a successful measure, push the fitted PEQ to the selected player. */
+    val autoApplyDsp: Boolean = false,
+    val applyDspStatus: String = "",
 )
 
 class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
@@ -258,6 +264,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             sendspinPaired = tokens.loadSecret(TokenStore.SENDSPIN_PAIRING_RECORDS)
                 ?.let { it != "[]" && it.isNotBlank() } == true,
             sendspinAutoPair = prefs.getBoolean(SENDSPIN_AUTO_PAIR_PREF, true),
+            autoApplyDsp = prefs.getBoolean(AUTO_APPLY_DSP_PREF, false),
         )
         if (sweepSource == SweepSource.Sendspin) {
             refreshSendspinPairingState()
@@ -284,7 +291,15 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     fun updateVolume(value: Float) = _state.update { it.copy(volume = value) }
 
     fun editConnection() {
-        _state.update { it.copy(editingConnection = true, error = null, status = "") }
+        _state.update {
+            it.copy(
+                editingConnection = true,
+                error = null,
+                status = "",
+                canApplyDsp = false,
+                applyDspStatus = "",
+            )
+        }
         startDiscovery()
     }
 
@@ -397,6 +412,11 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setAutoApplyDsp(enabled: Boolean) {
+        prefs.edit().putBoolean(AUTO_APPLY_DSP_PREF, enabled).apply()
+        _state.update { it.copy(autoApplyDsp = enabled) }
+    }
+
     fun connect() {
         val snapshot = _state.value
         if (snapshot.busy) return
@@ -442,6 +462,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 val selectedName = players.firstOrNull { it.id == selected }?.name
                 val switchedPlayer = selected != snapshot.selectedPlayerId
                 val stored = if (switchedPlayer && selected != null) apoMemory.load(selected) else null
+                val canApplyDsp = runCatching { client.canWritePlayerConfig() }.getOrDefault(false)
                 _state.update {
                     it.copy(
                         busy = false,
@@ -466,6 +487,8 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                         immune = if (switchedPlayer) stored?.immune.orEmpty() else it.immune,
                         achievable = if (switchedPlayer) stored?.achievable else it.achievable,
                         refineStatus = if (switchedPlayer) stored?.status?.let { status -> refineStatusText(status) }.orEmpty() else it.refineStatus,
+                        canApplyDsp = canApplyDsp,
+                        applyDspStatus = "",
                         status = "Connected to Music Assistant ${client.serverVersion}".trim(),
                     )
                 }
@@ -478,8 +501,70 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         busy = false,
                         connected = false,
+                        canApplyDsp = false,
+                        applyDspStatus = "",
                         status = "",
                         error = connectErrorMessage(e),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Write the fitted (or remembered) peaking EQ onto the selected player's
+     * Music Assistant DSP chain. Requires `config.players.write`.
+     */
+    fun applyPresetToPlayer() {
+        val snapshot = _state.value
+        if (snapshot.busy || snapshot.fetchingCalibration) return
+        if (!snapshot.canApplyDsp) {
+            _state.update {
+                it.copy(error = getApplication<Application>().getString(R.string.apply_dsp_need_permission))
+            }
+            return
+        }
+        if (snapshot.resultPlayerId == "demo") {
+            _state.update {
+                it.copy(error = getApplication<Application>().getString(R.string.apply_dsp_demo))
+            }
+            return
+        }
+        val player = snapshot.players.firstOrNull { it.id == snapshot.selectedPlayerId }
+        val result = snapshot.result
+        if (!snapshot.connected || player == null || result == null) {
+            _state.update {
+                it.copy(error = getApplication<Application>().getString(R.string.apply_dsp_need_measure))
+            }
+            return
+        }
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    busy = true,
+                    error = null,
+                    applyDspStatus = "",
+                    status = getApplication<Application>().getString(R.string.apply_dsp_status),
+                )
+            }
+            try {
+                applyParametricEqToPlayer(player.id, result.bands, result.preampDb)
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        status = getApplication<Application>().getString(R.string.apply_dsp_done),
+                        applyDspStatus = getApplication<Application>().getString(R.string.apply_dsp_done),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        status = "",
+                        applyDspStatus = "",
+                        error = e.message?.takeIf { msg -> msg.isNotBlank() }
+                            ?: getApplication<Application>().getString(R.string.apply_dsp_failed),
+                        canApplyDsp = if (isPermissionDenied(e)) false else it.canApplyDsp,
                     )
                 }
             }
@@ -970,6 +1055,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         var bypassed = false
         var dspSnapshot: JSONObject? = null
         var played = false
+        var measured: AnalysisResult? = null
         val app = getApplication<Application>()
         _state.update {
             it.copy(
@@ -989,6 +1075,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 immune = emptyList(),
                 achievable = null,
                 refineStatus = "",
+                applyDspStatus = "",
                 status = sweepStatus("Preparing the sweep", snapshot.sweepSource),
             )
         }
@@ -1036,6 +1123,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 status = null,
             )
             apoMemory.save(remembered)
+            measured = result
             _state.update {
                 it.copy(
                     busy = false,
@@ -1084,6 +1172,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             if (bypassed && dspSnapshot != null) {
                 try {
                     client.saveDsp(player.id, dspSnapshot)
+                    bypassed = false
                 } catch (e: Exception) {
                     _state.update {
                         it.copy(error = "DSP is still bypassed. Re-enable it on the player. ${e.message.orEmpty()}".trim())
@@ -1092,6 +1181,49 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             }
             app.stopService(Intent(app, MeasurementService::class.java))
         }
+        val fitted = measured
+        if (
+            fitted != null &&
+            snapshot.autoApplyDsp &&
+            snapshot.canApplyDsp &&
+            !bypassed
+        ) {
+            try {
+                _state.update { it.copy(status = app.getString(R.string.apply_dsp_status)) }
+                applyParametricEqToPlayer(player.id, fitted.bands, fitted.preampDb)
+                _state.update {
+                    it.copy(
+                        status = app.getString(R.string.apply_dsp_done),
+                        applyDspStatus = app.getString(R.string.apply_dsp_done),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        error = e.message?.takeIf { msg -> msg.isNotBlank() }
+                            ?: app.getString(R.string.apply_dsp_failed),
+                        canApplyDsp = if (isPermissionDenied(e)) false else it.canApplyDsp,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun applyParametricEqToPlayer(
+        playerId: String,
+        bands: List<PeqBand>,
+        preampDb: Double,
+    ) {
+        val current = client.dspConfig(playerId)
+        client.saveDsp(playerId, dspWithParametricEq(current, bands, preampDb))
+    }
+
+    private fun isPermissionDenied(error: Exception): Boolean {
+        val text = error.message.orEmpty()
+        return text.contains("permission", ignoreCase = true) ||
+            text.contains("not allowed", ignoreCase = true) ||
+            text.contains("scope", ignoreCase = true) ||
+            text.contains("403")
     }
 
     private suspend fun runReview(
@@ -2125,7 +2257,7 @@ private fun calibrationLabel(calibration: MicCalibration?): String {
 
 private fun deviceName(): String {
     val model = Build.MODEL?.trim().orEmpty()
-    return if (model.isEmpty()) "Room EQ" else "Room EQ ($model)"
+    return if (model.isEmpty()) "MA-REQ" else "MA-REQ ($model)"
 }
 
 private fun sendspinDeviceInfo(app: Application): SendspinDeviceInfo {
@@ -2142,6 +2274,7 @@ private fun sendspinDeviceInfo(app: Application): SendspinDeviceInfo {
 }
 
 private const val SENDSPIN_AUTO_PAIR_PREF = "sendspin_auto_pair"
+private const val AUTO_APPLY_DSP_PREF = "auto_apply_dsp"
 
 private fun connectErrorMessage(error: Exception): String {
     val raw = error.message.orEmpty()

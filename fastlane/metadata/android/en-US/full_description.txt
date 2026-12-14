@@ -1,4 +1,4 @@
-Room EQ measures a listening room through a Music Assistant player and a calibrated USB microphone, then exports an Equalizer APO preset for that player’s parametric EQ.
+MA-REQ measures a listening room through a Music Assistant player and a calibrated USB microphone, then applies or exports a parametric EQ preset for that player.
 
 Music Assistant is free and open-source software. You run your own instance (or any reachable self-hosted server). In Setup, enter the host and API port, or pick a server discovered on the LAN. The app does not depend on a vendor cloud service.
 
@@ -7,7 +7,7 @@ Music Assistant is free and open-source software. You run your own instance (or 
 • Play a logarithmic sine sweep on the chosen player
 • Record with a Dayton Audio or miniDSP USB microphone (or import a calibration file)
 • Fit a parametric EQ toward Flat, Harman, or B&amp;K 5128 relative to 1 kHz
-• Export an APO preset for Music Assistant’s DSP import
+• Apply the fitted bands to the player over the API when the login may write player DSP, or export an APO preset for manual import
 
 <b>Sweep sources</b>
 • Phone HTTP: the phone serves a FLAC sweep over the LAN (default)
@@ -25,4 +25,4 @@ Import a Room EQ Wizard–style .txt by hand (fully offline). Optionally tap Dow
 • A USB measurement microphone for accurate results
 • Android 8.0 or later
 
-Room EQ is free software under the GNU GPL v3 (or later).
+MA-REQ is free software under the GNU GPL v3 (or later).

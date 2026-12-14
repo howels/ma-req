@@ -164,9 +164,9 @@ data class SendspinDeviceInfo(
 }
 
 /**
- * Source role only. Unpaired access stays enabled so Music Assistant can still
- * allow a one-shot live input. The required pair method is `pairing_psk`; the
- * operator pastes the pairing token from Setup into Music Assistant.
+ * Source role only. Unpaired access stays off so Music Assistant holds the
+ * device until the Pairing PSK flow finishes (Glassworks / aiosendspin pair
+ * path). The pair method is `pairing_psk`; Setup shows the version-0 token.
  */
 fun clientHello(name: String, deviceInfo: SendspinDeviceInfo? = null): JSONObject {
     val payload = JSONObject()
@@ -174,12 +174,10 @@ fun clientHello(name: String, deviceInfo: SendspinDeviceInfo? = null): JSONObjec
         .put("supported_roles", JSONArray().put("source@v1"))
         .put(
             "supported_pair_methods",
-            JSONObject().put(
-                "pairing_psk",
-                JSONObject().put("locations", JSONArray().put("operator")),
-            ),
+            // Empty descriptor matches Glassworks: locations are optional hints only.
+            JSONObject().put("pairing_psk", JSONObject()),
         )
-        .put("unpaired_access", JSONObject().put("enabled", true))
+        .put("unpaired_access", JSONObject().put("enabled", false))
     if (deviceInfo != null) {
         payload.put("device_info", deviceInfo.toJson())
     }

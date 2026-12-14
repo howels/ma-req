@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the Room EQ AVD with SDK and AVD homes inside this repository.
+# Start the MA-REQ AVD with SDK and AVD homes inside this repository.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export ANDROID_HOME="$ROOT/.android-sdk"

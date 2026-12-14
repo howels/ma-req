@@ -4,8 +4,12 @@ package audio.roomeq.ui
 import android.Manifest
 import android.app.Activity
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -230,7 +234,7 @@ private fun MeasureTab(
     onSavePreset: () -> Unit,
     onSharePreset: () -> Unit,
 ) {
-    Text("Room EQ", style = MaterialTheme.typography.headlineMedium)
+    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
     Text(
         "Measure the room, then export an APO preset for Music Assistant.",
         style = MaterialTheme.typography.bodyMedium,
@@ -259,6 +263,17 @@ private fun MeasureTab(
             state.bypassDsp,
             !state.busy,
             vm::setBypass,
+        )
+        ToggleRow(
+            stringResource(R.string.auto_apply_dsp),
+            state.autoApplyDsp,
+            !state.busy && state.canApplyDsp,
+            vm::setAutoApplyDsp,
+        )
+        Text(
+            stringResource(R.string.auto_apply_dsp_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         TargetSelector(state.target, !state.busy, vm::setTarget)
         FitLimits(state = state, enabled = !state.busy, vm = vm)
@@ -749,11 +764,28 @@ private fun SetupTab(
                 )
             }
             if (revealToken) {
+                val context = LocalContext.current
                 SelectionContainer {
                     Text(
                         state.sendspinPairingToken,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     )
+                }
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(
+                            ClipData.newPlainText("Sendspin pairing token", state.sendspinPairingToken),
+                        )
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.sendspin_pairing_copied),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    enabled = !state.busy,
+                ) {
+                    Text(stringResource(R.string.sendspin_pairing_copy))
                 }
             } else {
                 Text(
@@ -1124,6 +1156,30 @@ private fun PresetAndRefineSection(
             }
             SecondaryOutlineButton(onClick = onSharePreset, enabled = state.preset.isNotEmpty()) {
                 Text(stringResource(R.string.share_apo))
+            }
+            val canApply = state.canApplyDsp &&
+                state.connected &&
+                state.selectedPlayerId != null &&
+                state.result != null &&
+                state.resultPlayerId != "demo" &&
+                state.preset.isNotEmpty()
+            SecondaryOutlineButton(
+                onClick = vm::applyPresetToPlayer,
+                enabled = !state.busy && canApply,
+            ) {
+                Text(stringResource(R.string.apply_dsp))
+            }
+            Text(
+                stringResource(R.string.apply_dsp_help),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (state.applyDspStatus.isNotEmpty()) {
+                Text(
+                    state.applyDspStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         RefinePanel(state = state, vm = vm, showNulls = showNulls)

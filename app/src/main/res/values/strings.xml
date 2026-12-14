@@ -1,13 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Room EQ</string>
+    <string name="app_name">MA-REQ</string>
     <string name="export_apo">Export APO preset</string>
     <string name="share_apo">Share APO preset</string>
-    <string name="export_help">In Music Assistant, open the player, then DSP, then Parametric EQ, and choose Import APO/REW Preset. The file replaces the bands on all channels. A non-zero preamp is applied with them.</string>
+    <string name="apply_dsp">Apply to player</string>
+    <string name="apply_dsp_help">Writes the peaking bands and preamp into the selected player’s parametric EQ over the Music Assistant API. Needs a login with config.players.write (admins have it). Export and Import remain available when you prefer a file.</string>
+    <string name="apply_dsp_need_permission">This Music Assistant login cannot change player DSP. Use an admin account or a role with config.players.write.</string>
+    <string name="apply_dsp_need_measure">Measure a room before applying EQ to the player.</string>
+    <string name="apply_dsp_demo">Example graph is for screenshots only. Measure a real room before applying EQ.</string>
+    <string name="apply_dsp_status">Applying EQ to the player</string>
+    <string name="apply_dsp_done">EQ applied to the player</string>
+    <string name="apply_dsp_failed">Could not apply EQ to the player</string>
+    <string name="auto_apply_dsp">Apply EQ to the player after measure</string>
+    <string name="auto_apply_dsp_help">When enabled, a successful measure writes the fitted bands to the selected player if this login may change player DSP. Turn this off to apply only with the button on Measure.</string>
+    <string name="export_help">In Music Assistant, open the player, then DSP, then Parametric EQ, and choose Import APO/REW Preset. The file replaces the bands on all channels. A non-zero preamp is applied with them. Apply to player does the same write over the API when your login allows it.</string>
     <string name="export_empty">This preset has no filter bands. Importing it clears the parametric EQ.</string>
     <string name="measure">Measure</string>
     <string name="review">Review with EQ applied</string>
-    <string name="review_help">Import the APO preset and leave the parametric EQ enabled. The review plays the sweep again with that EQ in the path and reports the deviation that remains.</string>
+    <string name="review_help">Apply or import the APO preset and leave the parametric EQ enabled. The review plays the sweep again with that EQ in the path and reports the deviation that remains.</string>
     <string name="connect">Connect</string>
     <string name="change_server">Change server</string>
     <string name="change_player">Change player</string>
@@ -68,8 +78,10 @@
     <string name="sendspin_pairing_show">Show pairing token</string>
     <string name="sendspin_pairing_hide">Hide pairing token</string>
     <string name="sendspin_pairing_masked">Token hidden. Show it only when pasting into Music Assistant.</string>
-    <string name="sendspin_pairing_help">Keep this screen open. The app pairs with Music Assistant using the same login as Connect. Turn automatic pairing off to show the token for a manual setup.</string>
-    <string name="sendspin_pairing_help_manual">Keep this screen open. Show the token, then in Music Assistant under Players open this device, choose Pair device, and paste it.</string>
+    <string name="sendspin_pairing_help">Keep this screen open. The app pairs with Music Assistant using the same login as Connect (Pairing PSK token). Turn automatic pairing off to copy the token for a manual setup.</string>
+    <string name="sendspin_pairing_help_manual">Keep this screen open. Show the token, copy all 107 characters, then in Music Assistant under Players open this device and paste it into the pairing token field.</string>
+    <string name="sendspin_pairing_copy">Copy pairing token</string>
+    <string name="sendspin_pairing_copied">Pairing token copied</string>
     <string name="sendspin_paired">Paired with Music Assistant. Measure can reconnect with the stored secret. Play the live input from Browse.</string>
     <string name="sendspin_live_uri">Live input URI (optional)</string>
     <string name="sendspin_live_uri_help">Leave blank to use this phone’s Sendspin live input. Set a Music Assistant live-input URI only when you need to select a different source by hand.</string>

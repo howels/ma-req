@@ -34,6 +34,26 @@ class SendspinSetupTest {
     }
 
     @Test
+    fun sourceInputActionPrefersPair() {
+        val step = JSONObject()
+            .put(
+                "entries",
+                JSONArray().put(
+                    JSONObject()
+                        .put("key", "source_input_action")
+                        .put(
+                            "options",
+                            JSONArray()
+                                .put(JSONObject().put("value", "dismiss"))
+                                .put(JSONObject().put("value", "pair")),
+                        ),
+                ),
+            )
+        val values = valuesForSendspinSetupStep(step, "SP:0TOKEN")
+        assertEquals("pair", values.getString("source_input_action"))
+    }
+
+    @Test
     fun defaultsFillOtherRequiredFields() {
         val step = JSONObject()
             .put(

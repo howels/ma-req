@@ -1,6 +1,6 @@
-# Room EQ
+# MA-REQ
 
-The app measures a loudspeaker and the room together. Music Assistant plays a sweep on the chosen player. The phone records it with a calibrated microphone. The result is an Equalizer APO preset for that player’s parametric EQ. A second sweep, taken with that EQ enabled, reports the deviation that remains.
+The app measures a loudspeaker and the room together. Music Assistant plays a sweep on the chosen player. The phone records it with a calibrated microphone. The result is a parametric EQ for that player, applied over the Music Assistant API or exported as Equalizer APO text. A second sweep, taken with that EQ enabled, reports the deviation that remains.
 
 ## Signal path
 
@@ -12,11 +12,13 @@ The app measures a loudspeaker and the room together. Music Assistant plays a sw
 6. A window from 2 ms before the peak to 500 ms after it is transformed, smoothed at one-sixth octave, and corrected by the microphone calibration. The curve is normalised to 0 dB at 1 kHz.
 7. A fitter places peaking bands against the selected target. The default is up to 16 bands, a 9 dB boost ceiling, and a 12 dB cut ceiling. Gain follows the remaining error, so later bands are often smaller than the ceiling. Measure can raise the band count to 24 and the boost ceiling to 12 dB, or lower both. The preamp is the negative of any net boost, so the chain does not raise the peak digital level.
 
-Measurement does not read or write Music Assistant DSP by default. It plays the sweep, records, and writes an APO file for manual import. An optional toggle temporarily disables the player DSP chain for the first sweep and restores it afterwards, so the sweep is the room and the loudspeaker alone. Leave that toggle off when the DSP API is unavailable or when EQ is already cleared on the player.
+Measurement does not write Music Assistant DSP by default. It plays the sweep, records, and writes an APO file for manual import. An optional toggle temporarily disables the player DSP chain for the first sweep and restores it afterwards, so the sweep is the room and the loudspeaker alone. Leave that toggle off when the DSP API is unavailable or when EQ is already cleared on the player.
+
+After a successful fit, Measure can write the peaking bands and preamp into the selected player’s parametric EQ with `config/players/dsp/save`. That needs a Music Assistant login with `config.players.write` (builtin admins hold `*`). The Apply to player button stays disabled without that scope. An optional “Apply EQ to the player after measure” switch runs the same write automatically when the login allows it. The write replaces the first `parametric_eq` filter (or appends one), enables the DSP chain, and leaves other filters in place.
 
 ## Review
 
-After the preset is imported and the parametric EQ is enabled on the player, Review plays the same sweep with DSP left as the user set it. The app does not read the DSP config. The new spectrum is not fitted again. The app reports the mean and peak absolute difference from the target inside the fit band, and the difference from the predicted curve after removing the level offset at 1 kHz. The preamp is a level change, so it is not counted as tonal error.
+After the preset is applied or imported and the parametric EQ is enabled on the player, Review plays the same sweep with DSP left as the user set it. The app does not read the DSP config for the comparison. The new spectrum is not fitted again. The app reports the mean and peak absolute difference from the target inside the fit band, and the difference from the predicted curve after removing the level offset at 1 kHz. The preamp is a level change, so it is not counted as tonal error.
 
 ## Target curves
 
@@ -79,14 +81,16 @@ The Setup tab lists Music Assistant servers found on the local network. When sev
 | Stop | `players/cmd/stop` |
 | Volume | `players/cmd/volume_set` |
 | Power | `players/cmd/power` |
-| Read DSP | `config/players/dsp/get` |
-| Write DSP | `config/players/dsp/save` |
+| Read DSP | `config/players/dsp/get` (`config.players.read`) |
+| Write DSP | `config/players/dsp/save` (`config.players.write`) |
+| Current user | `auth/me` |
+| Roles and scopes | `auth/roles` |
 
 The phone HTTP source needs the player host to be able to open a TCP connection to the phone. The Music Assistant file source does not. A Wi-Fi roam that changes the phone’s address drops the WebSocket. The next command opens it again, authenticates, and retries once. During a measurement the phone holds a Wi-Fi lock so the radio stays up. On the phone HTTP source that keeps the sweep download reachable. The session or long-lived token is encrypted with a key that stays in the Android Keystore. The account password is not stored. The username is kept in private preferences. A plaintext token from an older install is removed after the first successful connect.
 
 ## Limits
 
-Music Assistant may re-encode the FLAC, and the player may resample it. A constant delay does not move the frequency response. A process that changes the sweep, including a loudness control left on at the player, does. Separate left and right sweeps, absolute SPL, and writing the DSP config from the phone are not part of this version. The window includes the room. It is not an anechoic loudspeaker measurement.
+Music Assistant may re-encode the FLAC, and the player may resample it. A constant delay does not move the frequency response. A process that changes the sweep, including a loudness control left on at the player, does. Separate left and right sweeps and absolute SPL are not part of this version. The window includes the room. It is not an anechoic loudspeaker measurement.
 
 ## Sweep source
 
@@ -114,11 +118,11 @@ On a cleartext LAN the phone dials the native Sendspin port `ws://<host>:8927/se
 
 After the handshake:
 
-1. `client/hello` lists only `source@v1`. `unpaired_access.enabled` is true. The pair method offered is `pairing_psk`. Setup shows the version-0 pairing token (`SP:0` plus base32 of the client public key and pairing PSK).
-2. Music Assistant must activate a `source@…` role. By default the app drives `config/players/setup` and `config/flows/submit` on the authenticated API session (Pair device, then the pairing token) so the operator does not leave Room EQ. Setup can disable that automatic pairing; the token remains for a manual Music Assistant setup. Measure waits up to 120 seconds for the source activate before opening the microphone. Without a source role no audio is sent.
+1. `client/hello` lists only `source@v1`. `unpaired_access.enabled` is false (sendspin-kmp default): Music Assistant holds the device until the Pairing PSK flow finishes, and only then activates the source. The pair method offered is `pairing_psk` with an empty descriptor. Setup shows the version-0 pairing token (`SP:0` plus base32 of the client public key and pairing PSK), matching music-assistant/sendspin-kmp `PairingToken.mint`.
+2. Music Assistant must activate a `source@…` role after pairing. By default the app drives `config/players/setup` and `config/flows/submit` on the authenticated API session (pairing token form) so the operator does not leave MA-REQ. That path is for external Sendspin clients; the mobile app's built-in web player uses `sendspin/pair_web_player` instead. Setup can disable automatic pairing; the token remains for a manual Music Assistant setup. Measure waits up to 120 seconds for the source activate before opening the microphone. Without a source role no audio is sent.
 3. On a pairing activate with method `pairing_psk` and a pairing-PSK handshake, the client sends `client/pair-init` then `client/pair-finalize` with a fresh long-term PSK. After `server/pair-finalize` the phone stores that PSK with the `server_id`. The server re-handshakes in band to the long-term PSK (prologue is the previous handshake hash).
 4. One `client/time` / `server/time` sample sets the clock offset. Drift stays 0, which matches `compute_server_time` while the filter is not yet applying drift. A full eight-message burst is not collected. The spec forbids the server from closing solely because a burst is short.
-5. `client/state` reports `available: true`, `signal: present`, and the same display name as `client/hello` (`Room EQ` or `Room EQ (<model>)`). That name is the Players entry and the Live Input. `set_name` is not offered.
+5. `client/state` reports `available: true`, `signal: present`, and the same display name as `client/hello` (`MA-REQ` or `MA-REQ (<model>)`). That name is the Players entry and the Live Input. `set_name` is not offered.
 6. `player_queues/play_media` is called with `<sendspin-instance-id>://audio_source/<client-id>` on the selected player, unless Setup overrides that with a manual live-input URI. That default URI is `create_uri(MediaType.AUDIO_SOURCE, instance_id, client_id)`. `play_media` selects the URI on the player; it does not enqueue it. The instance id comes from `config/providers`, preferring an id of `sendspin` when several Sendspin providers are enabled.
 7. On `server/command` with `source.command` `start`, the client sends `client-stream/start` (`codec` `pcm`, `channels` 2, `sample_rate` 16000, 44100, or 48000, `bit_depth` 16, no `codec_header`) and then encrypted source-audio chunks.
 8. Each chunk plaintext is type byte 12, an 8-byte big-endian server-clock timestamp in microseconds, then little-endian signed 16-bit stereo PCM. Both channels carry the sweep, peaked at −3 dBFS, in 20 ms pieces. The timestamp is the synthetic capture time of the first sample in the chunk. After the sweep the client sends `client-stream/end` for `source`. The server’s silence-hold covers the recording tail.

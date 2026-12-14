@@ -36,7 +36,7 @@ data class MassCredentials(
     val token: String = "",
     val username: String = "",
     val password: String = "",
-    val deviceName: String = "Room EQ",
+    val deviceName: String = "MA-REQ",
 ) {
     init {
         require(token.isNotEmpty() || (username.isNotEmpty() && password.isNotEmpty())) {
@@ -217,7 +217,7 @@ class MusicAssistantClient {
     /**
      * Drive `config/players/setup` for a Sendspin source using the app's
      * pairing token. Uses the same authenticated API session as the rest of
-     * the app, so the operator does not leave Room EQ to paste the token.
+     * the app, so the operator does not leave MA-REQ to paste the token.
      *
      * Requires a Music Assistant credential with player-config write scope
      * (a normal long-lived Profile token has it).
@@ -231,6 +231,7 @@ class MusicAssistantClient {
         var step = command(
             "config/players/setup",
             JSONObject().put("player_id", playerId),
+            timeoutMs = SETUP_COMMAND_TIMEOUT_MS,
         ).optJSONObject("result")
             ?: throw MusicAssistantException("Music Assistant returned no setup step.")
         setupFlowAbortReason(step)?.let { reason ->
@@ -243,7 +244,8 @@ class MusicAssistantClient {
             throw MusicAssistantException("Music Assistant setup step had no flow_id.")
         }
         // Progress waits on Noise pairing and can last many seconds; bound by
-        // wall clock, not a small form-step count.
+        // wall clock, not a small form-step count. Submit itself blocks until
+        // pair_with_token finishes (MA NEXT_STEP_TIMEOUT is 120 s).
         val deadline = System.nanoTime() + timeoutMs * 1_000_000L
         var formSteps = 0
         while (true) {
@@ -262,6 +264,7 @@ class MusicAssistantClient {
                     step = command(
                         "config/flows/get",
                         JSONObject().put("flow_id", flowId),
+                        timeoutMs = SETUP_COMMAND_TIMEOUT_MS,
                     ).optJSONObject("result")
                         ?: throw MusicAssistantException("Music Assistant setup progress was empty.")
                 }
@@ -273,6 +276,7 @@ class MusicAssistantClient {
                     step = command(
                         "config/flows/submit",
                         JSONObject().put("flow_id", flowId).put("values", values),
+                        timeoutMs = SETUP_COMMAND_TIMEOUT_MS,
                     ).optJSONObject("result")
                         ?: throw MusicAssistantException("Music Assistant setup submit returned no step.")
                     val nextFlow = step.optString("flow_id")
@@ -311,6 +315,20 @@ class MusicAssistantClient {
             "config/players/dsp/save",
             JSONObject().put("player_id", playerId).put("config", config),
         )
+    }
+
+    /**
+     * True when the authenticated account may call `config/players/dsp/save`
+     * (`config.players.write` or `*`). Uses `auth/me` and `auth/roles`.
+     */
+    suspend fun canWritePlayerConfig(): Boolean {
+        val user = command("auth/me").optJSONObject("result")
+        val roles = try {
+            command("auth/roles").optJSONArray("result")
+        } catch (_: Exception) {
+            null
+        }
+        return canWritePlayerConfig(user, roles)
     }
 
     fun close() {
@@ -385,9 +403,13 @@ class MusicAssistantClient {
         }
     }
 
-    private suspend fun command(name: String, args: JSONObject = JSONObject()): JSONObject {
+    private suspend fun command(
+        name: String,
+        args: JSONObject = JSONObject(),
+        timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
+    ): JSONObject {
         try {
-            return commandOnce(name, args)
+            return commandOnce(name, args, timeoutMs)
         } catch (e: CancellationException) {
             if (e !is TimeoutCancellationException) throw e
             if (!shouldReconnect(e)) throw e
@@ -399,7 +421,7 @@ class MusicAssistantClient {
         socketRef.getAndSet(null)?.cancel()
         return try {
             openSession()
-            commandOnce(name, args)
+            commandOnce(name, args, timeoutMs)
         } catch (e: CancellationException) {
             if (e !is TimeoutCancellationException) throw e
             throw MusicAssistantException(reconnectFailed())
@@ -409,7 +431,11 @@ class MusicAssistantClient {
         }
     }
 
-    private suspend fun commandOnce(name: String, args: JSONObject = JSONObject()): JSONObject {
+    private suspend fun commandOnce(
+        name: String,
+        args: JSONObject = JSONObject(),
+        timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
+    ): JSONObject {
         if (socketRef.get() == null) {
             if (userClosed || endpoint == null) throw MusicAssistantException("Not connected")
             openSession()
@@ -428,7 +454,7 @@ class MusicAssistantClient {
             throw MusicAssistantException("Could not send $name")
         }
         return try {
-            withTimeout(30_000) { deferred.await() }
+            withTimeout(timeoutMs) { deferred.await() }
         } catch (e: TimeoutCancellationException) {
             pending.remove(id)
             throw e
@@ -505,5 +531,11 @@ class MusicAssistantClient {
         for (id in waiting) {
             pending.remove(id)?.completeExceptionally(error)
         }
+    }
+
+    private companion object {
+        const val DEFAULT_COMMAND_TIMEOUT_MS = 30_000L
+        /** Matches Music Assistant `NEXT_STEP_TIMEOUT` while pairing blocks on Noise. */
+        const val SETUP_COMMAND_TIMEOUT_MS = 120_000L
     }
 }

@@ -50,27 +50,23 @@ class SendspinFramingTest {
     }
 
     @Test
-    fun clientHelloIsSourceOnlyAndUnpairedAccessIsOn() {
-        val payload = clientHello("Room EQ").getJSONObject("payload")
+    fun clientHelloIsSourceOnlyAndRequiresPairing() {
+        // sendspin-kmp: unpaired_access defaults off; source activates only when paired.
+        val payload = clientHello("MA-REQ").getJSONObject("payload")
         val roles = payload.getJSONArray("supported_roles")
         assertEquals(1, roles.length())
         assertEquals("source@v1", roles.getString(0))
         assertFalse(payload.has("player@v1_support"))
         assertFalse(payload.has("device_info"))
-        assertTrue(payload.getJSONObject("unpaired_access").getBoolean("enabled"))
-        assertEquals(
-            "operator",
-            payload.getJSONObject("supported_pair_methods")
-                .getJSONObject("pairing_psk")
-                .getJSONArray("locations")
-                .getString(0),
-        )
+        assertFalse(payload.getJSONObject("unpaired_access").getBoolean("enabled"))
+        val pairingPsk = payload.getJSONObject("supported_pair_methods").getJSONObject("pairing_psk")
+        assertEquals(0, pairingPsk.length())
     }
 
     @Test
     fun clientHelloCarriesDeviceInfo() {
         val payload = clientHello(
-            "Room EQ",
+            "MA-REQ",
             SendspinDeviceInfo(
                 manufacturer = "Google",
                 productName = "sdk_gphone64_x86_64",
@@ -203,7 +199,7 @@ class SendspinSessionTest {
             .getJSONObject("payload")
         assertTrue(statePayload.getBoolean("available"))
         assertEquals("present", statePayload.getJSONObject("source").getString("signal"))
-        assertEquals("Room EQ", statePayload.getJSONObject("source").getString("name"))
+        assertEquals("MA-REQ", statePayload.getJSONObject("source").getString("name"))
         assertEquals(SendspinPhase.AwaitStart, session.phase)
 
         val started = session.onInbound(SourceCommand("start", false))
@@ -267,8 +263,8 @@ class SendspinSessionTest {
     private fun session(nowUs: () -> Long = { 0L }): SendspinSourceSession {
         return SendspinSourceSession(
             clientId = CLIENT_ID,
-            clientName = "Room EQ",
-            sourceName = "Room EQ",
+            clientName = "MA-REQ",
+            sourceName = "MA-REQ",
             sampleRate = 48_000,
             nowUs = nowUs,
         )
@@ -462,8 +458,8 @@ class SendspinLinkTest {
     ): SendspinLink {
         val session = SendspinSourceSession(
             clientId = CLIENT_ID,
-            clientName = "Room EQ",
-            sourceName = "Room EQ",
+            clientName = "MA-REQ",
+            sourceName = "MA-REQ",
             sampleRate = 48_000,
             nowUs = nowUs,
         )

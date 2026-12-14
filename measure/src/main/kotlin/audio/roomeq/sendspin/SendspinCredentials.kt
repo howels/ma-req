@@ -216,6 +216,10 @@ fun sendspinCredentialsFromStored(
     return SendspinCredentials(identity, pairingPsk, records)
 }
 
+/**
+ * Version-0 pairing token per the Sendspin spec and music-assistant/sendspin-kmp
+ * `PairingToken.mint`: `SP:0` + base32(client_pub ‖ pairing_psk), `=` stripped, `2`→`9`.
+ */
 fun encodePairingToken(clientPublicKey: ByteArray, pairingPsk: ByteArray): String {
     require(clientPublicKey.size == 32 && pairingPsk.size == 32)
     val payload = ByteArray(64)

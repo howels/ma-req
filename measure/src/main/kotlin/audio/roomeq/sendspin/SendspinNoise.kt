@@ -42,11 +42,12 @@ data class SendspinIdentity(
 }
 
 fun generateSendspinIdentity(random: SecureRandom = SecureRandom()): SendspinIdentity {
-    // Draw the scalar directly. X25519 KeyFactory is unreliable on Android;
-    // public derivation uses BouncyCastle’s low-level scalarMultBase.
-    val privateKey = ByteArray(32)
-    random.nextBytes(privateKey)
-    val publicKey = x25519PublicFromPrivate(privateKey)
+    // Match Glassworks / BouncyCastle generatePrivateKey + generatePublicKey so the
+    // clamped scalar and public point agree with aiosendspin’s cryptography X25519.
+    val privateKey = ByteArray(X25519.SCALAR_SIZE)
+    X25519.generatePrivateKey(random, privateKey)
+    val publicKey = ByteArray(X25519.POINT_SIZE)
+    X25519.generatePublicKey(privateKey, 0, publicKey, 0)
     require(privateKey.size == 32 && publicKey.size == 32)
     return SendspinIdentity(privateKey, publicKey)
 }
@@ -341,6 +342,8 @@ internal fun x25519(privateKey: ByteArray, publicKey: ByteArray): ByteArray {
 internal fun x25519PublicFromPrivate(privateKey: ByteArray): ByteArray {
     require(privateKey.size == 32)
     val out = ByteArray(32)
+    // Clamps the scalar (RFC 7748). Safe for generatePrivateKey output and for
+    // legacy unclamped keys restored from storage; Noise appendix vectors use this.
     X25519.scalarMultBase(privateKey, 0, out, 0)
     return out
 }

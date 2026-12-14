@@ -195,6 +195,8 @@ class SendspinSourceSession(
             status = "Sendspin pairing started before server/init named the server."
             return emptyList()
         }
+        // sendspin-kmp PairingHandler: mint a fresh 32-byte long-term PSK and send
+        // pair-init then pair-finalize without waiting (spec Pairing PSK flow).
         val longTerm = randomBytes(32, random)
         pendingLongTermPsk = longTerm
         phase = SendspinPhase.Pairing

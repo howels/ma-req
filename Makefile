@@ -1,11 +1,11 @@
-# Room EQ package build.
+# MA-REQ package build.
 #
 # Default: produce RoomEq-debug.apk in the repository root.
 # Prefer the persistent Podman container when `podman` is on PATH. Otherwise
 # require a local JDK and Android SDK (see README.md).
 
-.PHONY: apk release-apk test assemble assemble-release image gradle-apk clean help \
-	dev-up dev-shell dev-down
+.PHONY: apk release-apk release screenshots test assemble assemble-release image \
+	gradle-apk clean help dev-up dev-shell dev-down
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 DEBUG_APK_SRC := $(ROOT)/app/build/outputs/apk/debug/app-debug.apk
@@ -16,6 +16,13 @@ IMAGE := android-roomeq-dev
 CONTAINER := android-roomeq-dev
 GRADLE := $(ROOT)/gradlew
 PODMAN := $(shell command -v podman 2>/dev/null)
+SCREENSHOT_PY := $(ROOT)/tools/capture-store-screenshots.py
+# Start the AVD when no device is connected (override with SCREENSHOT_START_EMU=0).
+SCREENSHOT_START_EMU ?= 1
+SCREENSHOT_FLAGS :=
+ifeq ($(SCREENSHOT_START_EMU),1)
+SCREENSHOT_FLAGS += --start-emulator --stop-emulator
+endif
 
 ifeq ($(PODMAN),)
 GRADLE_CMD = $(GRADLE)
@@ -26,7 +33,9 @@ endif
 help:
 	@echo "make              Build RoomEq-debug.apk (default)"
 	@echo "make apk          Same as the default"
-	@echo "make release-apk  Build RoomEq-release.apk"
+	@echo "make release      Store screenshots then RoomEq-release.apk"
+	@echo "make release-apk  Build RoomEq-release.apk only"
+	@echo "make screenshots  Feature graphic + Fastlane phoneScreenshots on the AVD"
 	@echo "make test         Run :measure:test and :app:testDebugUnitTest"
 	@echo "make assemble     Assemble the debug APK without copying it"
 	@echo "make assemble-release  Assemble the release APK without copying it"
@@ -39,7 +48,13 @@ help:
 
 apk: $(DEBUG_APK_OUT)
 
+release: screenshots release-apk
+
 release-apk: $(RELEASE_APK_OUT)
+
+screenshots:
+	python3 "$(ROOT)/tools/render-feature-graphic.py"
+	python3 "$(SCREENSHOT_PY)" $(SCREENSHOT_FLAGS)
 
 $(DEBUG_APK_OUT): assemble
 	cp -f "$(DEBUG_APK_SRC)" "$(DEBUG_APK_OUT)"
