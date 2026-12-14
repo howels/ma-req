@@ -237,7 +237,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             sendspinStatus = if (sweepSource == SweepSource.Sendspin) SendspinStatus.INACTIVE else "",
             sendspinPairingToken = "",
             sendspinLiveUri = prefs.getString(SweepSource.SENDSPIN_URI_PREF_KEY, "").orEmpty(),
-            sendspinPaired = prefs.getString("sendspin_pairing_records", null)
+            sendspinPaired = tokens.loadSecret(TokenStore.SENDSPIN_PAIRING_RECORDS)
                 ?.let { it != "[]" && it.isNotBlank() } == true,
             sendspinAutoPair = prefs.getBoolean(SENDSPIN_AUTO_PAIR_PREF, true),
         )
@@ -371,6 +371,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     fun setSendspinAutoPair(enabled: Boolean) {
         prefs.edit().putBoolean(SENDSPIN_AUTO_PAIR_PREF, enabled).apply()
         _state.update { it.copy(sendspinAutoPair = enabled) }
+        refreshSendspinPairingState()
         // Restart presence so an in-flight config/players/setup cancels when
         // auto-pair is turned off, and so enabling starts the API walk again.
         if (_state.value.sweepSource == SweepSource.Sendspin && _state.value.connected) {
@@ -1279,6 +1280,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         val credentials = sendspinCredentials()
         val name = deviceName()
         val overrideUri = snapshot.sendspinLiveUri.trim()
+        requireAllowedSendspinLiveUri(overrideUri)
         val uri = if (overrideUri.isNotEmpty()) {
             overrideUri
         } else {
@@ -1372,11 +1374,19 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun refreshSendspinPairingState() {
         val credentials = runCatching { sendspinCredentials() }.getOrNull() ?: return
-        val token = runCatching { credentials.pairingToken() }.getOrElse { "" }
+        val paired = credentials.records.isNotEmpty()
+        // Keep the durable pairing token out of UI state once auto-pair has
+        // finished, so screenshots and casting do not capture it by default.
+        val exposeToken = !_state.value.sendspinAutoPair || !paired
+        val token = if (exposeToken) {
+            runCatching { credentials.pairingToken() }.getOrElse { "" }
+        } else {
+            ""
+        }
         _state.update {
             it.copy(
                 sendspinPairingToken = token,
-                sendspinPaired = credentials.records.isNotEmpty(),
+                sendspinPaired = paired,
             )
         }
     }
@@ -1490,6 +1500,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 val credentials = sendspinCredentials()
                 val endpoint = parseEndpoint(snapshot.host, snapshot.port)
                 val instanceId = runCatching { client.sendspinInstanceId() }.getOrNull()
+                requireAllowedSendspinLiveUri(snapshot.sendspinLiveUri)
                 val uri = snapshot.sendspinLiveUri.trim().ifBlank {
                     if (instanceId != null) {
                         liveInputUri(instanceId, credentials.identity.clientId)
@@ -1591,48 +1602,35 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun sendspinCredentials(): SendspinCredentials {
-        val storedPrivate = prefs.getString("sendspin_private_key", null)
+        val storedPrivate = tokens.loadSecret(TokenStore.SENDSPIN_PRIVATE_KEY)
         if (storedPrivate != null) {
             runCatching {
                 sendspinCredentialsFromStored(
                     privateKeyB64 = storedPrivate,
-                    pairingPskB64 = prefs.getString("sendspin_pairing_psk", null),
-                    recordsJson = prefs.getString("sendspin_pairing_records", null),
+                    pairingPskB64 = tokens.loadSecret(TokenStore.SENDSPIN_PAIRING_PSK),
+                    recordsJson = tokens.loadSecret(TokenStore.SENDSPIN_PAIRING_RECORDS),
                 )
             }.getOrNull()?.let { loaded ->
                 // Always rewrite pairing PSK if it was missing so the token is stable.
-                prefs.edit()
-                    .putString("sendspin_private_key", loaded.encodePrivate())
-                    .putString("sendspin_client_id", loaded.identity.clientId)
-                    .putString("sendspin_pairing_psk", loaded.encodePairingPsk())
-                    .putString("sendspin_pairing_records", loaded.encodeRecords())
-                    .apply()
+                persistSendspinSecrets(loaded)
                 return loaded
             }
         }
         val created = newSendspinCredentials()
-        prefs.edit()
-            .putString("sendspin_private_key", created.encodePrivate())
-            .putString("sendspin_client_id", created.identity.clientId)
-            .putString("sendspin_pairing_psk", created.encodePairingPsk())
-            .putString("sendspin_pairing_records", created.encodeRecords())
-            .apply()
+        persistSendspinSecrets(created)
         return created
     }
 
     private fun persistSendspinCredentials(credentials: SendspinCredentials) {
-        prefs.edit()
-            .putString("sendspin_private_key", credentials.encodePrivate())
-            .putString("sendspin_client_id", credentials.identity.clientId)
-            .putString("sendspin_pairing_psk", credentials.encodePairingPsk())
-            .putString("sendspin_pairing_records", credentials.encodeRecords())
-            .apply()
-        _state.update {
-            it.copy(
-                sendspinPairingToken = credentials.pairingToken(),
-                sendspinPaired = credentials.records.isNotEmpty(),
-            )
-        }
+        persistSendspinSecrets(credentials)
+        refreshSendspinPairingState()
+    }
+
+    private fun persistSendspinSecrets(credentials: SendspinCredentials) {
+        tokens.saveSecret(TokenStore.SENDSPIN_PRIVATE_KEY, credentials.encodePrivate())
+        tokens.saveSecret(TokenStore.SENDSPIN_CLIENT_ID, credentials.identity.clientId)
+        tokens.saveSecret(TokenStore.SENDSPIN_PAIRING_PSK, credentials.encodePairingPsk())
+        tokens.saveSecret(TokenStore.SENDSPIN_PAIRING_RECORDS, credentials.encodeRecords())
     }
 
     private fun selectedInput(): MicInput? {
@@ -1763,9 +1761,7 @@ private fun confirmSweepServed(port: Int, path: String) {
 
 private fun requirePlayableSweep(source: SweepSource, massUri: String) {
     when (source) {
-        SweepSource.MassFile -> require(massUri.trim().isNotEmpty()) {
-            "Enter the Music Assistant file URI for the sweep"
-        }
+        SweepSource.MassFile -> requireAllowedMassSweepUri(massUri)
         SweepSource.Sendspin -> Unit
         SweepSource.PhoneHttp -> Unit
     }

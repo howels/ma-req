@@ -1,8 +1,10 @@
 package audio.roomeq.ui
 
 import android.Manifest
+import android.app.Activity
 import android.app.Application
 import android.content.pm.PackageManager
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -672,16 +675,6 @@ private fun SetupTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            stringResource(R.string.sendspin_pairing_token),
-            style = MaterialTheme.typography.labelLarge,
-        )
-        SelectionContainer {
-            Text(
-                state.sendspinPairingToken,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-            )
-        }
-        Text(
             if (state.sendspinPaired) {
                 stringResource(R.string.sendspin_paired)
             } else if (state.sendspinAutoPair) {
@@ -692,6 +685,52 @@ private fun SetupTab(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        val showTokenControls = !state.sendspinAutoPair || !state.sendspinPaired
+        if (showTokenControls && state.sendspinPairingToken.isNotEmpty()) {
+            var revealToken by remember { mutableStateOf(false) }
+            val view = LocalView.current
+            DisposableEffect(revealToken) {
+                val window = (view.context as? Activity)?.window
+                if (revealToken) {
+                    window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                onDispose {
+                    window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+            Text(
+                stringResource(R.string.sendspin_pairing_token),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            TextButton(
+                onClick = { revealToken = !revealToken },
+                enabled = !state.busy,
+            ) {
+                Text(
+                    stringResource(
+                        if (revealToken) {
+                            R.string.sendspin_pairing_hide
+                        } else {
+                            R.string.sendspin_pairing_show
+                        },
+                    ),
+                )
+            }
+            if (revealToken) {
+                SelectionContainer {
+                    Text(
+                        state.sendspinPairingToken,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+            } else {
+                Text(
+                    stringResource(R.string.sendspin_pairing_masked),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         OutlinedTextField(
             value = state.sendspinLiveUri,
             onValueChange = vm::updateSendspinLiveUri,

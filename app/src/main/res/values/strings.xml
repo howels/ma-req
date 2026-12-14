@@ -60,8 +60,11 @@
     <string name="sendspin_auto_pair">Pair automatically with Music Assistant</string>
     <string name="sendspin_auto_pair_help">Uses the same login as Connect to finish setup in Music Assistant. Turn this off to pair only with the token below.</string>
     <string name="sendspin_pairing_token">Pairing token</string>
-    <string name="sendspin_pairing_help">Keep this screen open. The app pairs with Music Assistant using the same login as Connect. The token is a fallback if automatic pairing is not allowed for that account.</string>
-    <string name="sendspin_pairing_help_manual">Keep this screen open. In Music Assistant under Players, open this device, choose Pair device, and paste the token.</string>
+    <string name="sendspin_pairing_show">Show pairing token</string>
+    <string name="sendspin_pairing_hide">Hide pairing token</string>
+    <string name="sendspin_pairing_masked">Token hidden. Show it only when pasting into Music Assistant.</string>
+    <string name="sendspin_pairing_help">Keep this screen open. The app pairs with Music Assistant using the same login as Connect. Turn automatic pairing off to show the token for a manual setup.</string>
+    <string name="sendspin_pairing_help_manual">Keep this screen open. Show the token, then in Music Assistant under Players open this device, choose Pair device, and paste it.</string>
     <string name="sendspin_paired">Paired with Music Assistant. Measure can reconnect with the stored secret. Play the live input from Browse.</string>
     <string name="sendspin_live_uri">Live input URI (optional)</string>
     <string name="sendspin_live_uri_help">Leave blank to use this phone’s Sendspin live input. Set a Music Assistant live-input URI only when you need to select a different source by hand.</string>
