@@ -9,21 +9,50 @@ import net.sourceforge.javaflacencoder.FLACEncoder
 import net.sourceforge.javaflacencoder.FLACOutputStream
 import net.sourceforge.javaflacencoder.StreamConfiguration
 
+/** Which loudspeaker channels carry the sweep in a stereo FLAC. */
+enum class SweepChannel {
+    /** Identical sweep on left and right. The pair is one source. */
+    Both,
+
+    /** Sweep on left, silence on right. */
+    Left,
+
+    /** Sweep on right, silence on left. */
+    Right,
+}
+
 /**
- * Stereo 16-bit FLAC. Both channels carry the same samples, so a Music Assistant
- * player renders the sweep from the stereo pair as one source. FLAC is lossless,
- * so Farina deconvolution still sees sample-accurate PCM after decode.
- * [peakDbfs] scales the file. −3 dBFS leaves a little headroom for the player.
+ * Stereo 16-bit FLAC. [channel] selects which legs carry [samples].
+ * [SweepChannel.Both] duplicates the sweep so a stereo player is one source.
+ * FLAC is lossless, so Farina deconvolution still sees sample-accurate PCM
+ * after decode. [peakDbfs] scales the file. −3 dBFS leaves headroom for the player.
  */
-fun stereoFlac(samples: DoubleArray, sampleRate: Int, peakDbfs: Double = -3.0): ByteArray {
+fun stereoFlac(
+    samples: DoubleArray,
+    sampleRate: Int,
+    peakDbfs: Double = -3.0,
+    channel: SweepChannel = SweepChannel.Both,
+): ByteArray {
     require(sampleRate > 0 && samples.isNotEmpty())
     val scale = 32767.0 * 10.0.pow(peakDbfs / 20.0)
     val frames = samples.size
     val pcm = IntArray(frames * 2)
     for (i in samples.indices) {
         val value = (samples[i] * scale).roundToInt().coerceIn(-32768, 32767)
-        pcm[i * 2] = value
-        pcm[i * 2 + 1] = value
+        when (channel) {
+            SweepChannel.Both -> {
+                pcm[i * 2] = value
+                pcm[i * 2 + 1] = value
+            }
+            SweepChannel.Left -> {
+                pcm[i * 2] = value
+                pcm[i * 2 + 1] = 0
+            }
+            SweepChannel.Right -> {
+                pcm[i * 2] = 0
+                pcm[i * 2 + 1] = value
+            }
+        }
     }
     // Block size 4096 matches the library default. VERBATIM avoids Fixed/LPC
     // crashes on a final partial block shorter than the predictor order.

@@ -11,6 +11,7 @@ import kotlin.math.pow
 /**
  * The calibrated spectrum of one capture, before a new equaliser is fitted.
  * A review measurement uses this so the existing bands are not replaced.
+ * [impulseWindow] is the tapered IR segment used for the spectrum (for export).
  */
 data class SpectrumCapture(
     val impulsePeakIndex: Int,
@@ -19,6 +20,8 @@ data class SpectrumCapture(
     val recordedPeak: Double,
     val measured: List<SpectrumPoint>,
     val warnings: List<String>,
+    /** Windowed impulse around the direct-sound peak, at the capture sample rate. */
+    val impulseWindow: DoubleArray = doubleArrayOf(),
 )
 
 /**
@@ -44,6 +47,7 @@ fun spectrumOf(
     val contrast = impulseContrastDb(ir, peakIndex)
     val recordedPeak = recorded.maxOf { abs(it) }
     val measured = magnitudeSpectrum(ir, peakIndex, stimulus.sampleRate, calibration, options)
+    val impulseWindow = impulseWindowOf(ir, peakIndex, stimulus.sampleRate, options)
     val warnings = ArrayList<String>()
     if (recordedPeak >= 0.98) {
         warnings += "The recording clipped. Lower the player volume and measure again."
@@ -64,6 +68,7 @@ fun spectrumOf(
         recordedPeak = recordedPeak,
         measured = measured,
         warnings = warnings,
+        impulseWindow = impulseWindow,
     )
 }
 
@@ -75,18 +80,61 @@ fun analyse(
     stimulus: SweepStimulus,
     calibration: MicCalibration? = null,
     options: AnalysisOptions = AnalysisOptions(),
+    noBoost: List<EqImmuneRegion> = emptyList(),
 ): AnalysisResult {
     val captured = spectrumOf(recorded, stimulus, calibration, options)
+    return analyseCaptured(
+        captured = captured,
+        sampleRate = stimulus.sampleRate,
+        options = options,
+        noBoost = noBoost,
+        calibrationCurve = calibration?.curveAt(captured.measured.map { it.hz }).orEmpty(),
+    )
+}
+
+/**
+ * Fit peaking EQ to an already-measured spectrum (for example a multi-position
+ * average). Impulse metadata is zeroed when no single capture exists.
+ */
+fun analyseSpectrum(
+    measured: List<SpectrumPoint>,
+    sampleRate: Int,
+    options: AnalysisOptions = AnalysisOptions(),
+    noBoost: List<EqImmuneRegion> = emptyList(),
+    extraWarnings: List<String> = emptyList(),
+    calibrationCurve: List<SpectrumPoint> = emptyList(),
+): AnalysisResult {
+    val captured = SpectrumCapture(
+        impulsePeakIndex = 0,
+        acousticDelaySeconds = 0.0,
+        impulseContrastDb = 40.0,
+        recordedPeak = 0.0,
+        measured = measured,
+        warnings = extraWarnings,
+    )
+    return analyseCaptured(captured, sampleRate, options, noBoost, calibrationCurve)
+}
+
+private fun analyseCaptured(
+    captured: SpectrumCapture,
+    sampleRate: Int,
+    options: AnalysisOptions,
+    noBoost: List<EqImmuneRegion>,
+    calibrationCurve: List<SpectrumPoint> = emptyList(),
+): AnalysisResult {
     val warnings = captured.warnings.toMutableList()
     val (bands, preamp) = if (captured.impulseContrastDb < 20.0) {
         warnings += "No parametric EQ was fitted because the impulse is too weak."
         emptyList<PeqBand>() to 0.0
     } else {
-        fitParametricEq(captured.measured, stimulus.sampleRate, options)
+        fitParametricEq(captured.measured, sampleRate, options, noBoost)
+    }
+    if (noBoost.isNotEmpty()) {
+        warnings += "Boost is blocked in ${noBoost.size} region(s) from the multi-level / null guardrail."
     }
     val target = captured.measured.map { SpectrumPoint(it.hz, options.target.dbAt(it.hz)) }
     val predicted = captured.measured.map {
-        SpectrumPoint(it.hz, it.db + filterMagnitudeDb(it.hz, stimulus.sampleRate, bands, preamp))
+        SpectrumPoint(it.hz, it.db + filterMagnitudeDb(it.hz, sampleRate, bands, preamp))
     }
     return AnalysisResult(
         impulsePeakIndex = captured.impulsePeakIndex,
@@ -99,8 +147,24 @@ fun analyse(
         bands = bands,
         preampDb = preamp,
         warnings = warnings,
-        calibrationCurve = calibration?.curveAt(captured.measured.map { it.hz }).orEmpty(),
+        calibrationCurve = calibrationCurve,
     )
+}
+
+/** Tapered IR segment around [peakIndex], matching the spectrum window. */
+fun impulseWindowOf(
+    ir: DoubleArray,
+    peakIndex: Int,
+    sampleRate: Int,
+    options: AnalysisOptions,
+): DoubleArray {
+    val left = (options.leftWindowMs * sampleRate / 1000.0).toInt().coerceAtLeast(1)
+    val right = (options.rightWindowMs * sampleRate / 1000.0).toInt().coerceAtLeast(8)
+    val start = (peakIndex - left).coerceAtLeast(0)
+    val end = (peakIndex + right).coerceAtMost(ir.size)
+    val window = ir.copyOfRange(start, end)
+    taper(window, peakIndex - start)
+    return window
 }
 
 internal fun magnitudeSpectrum(
@@ -110,12 +174,7 @@ internal fun magnitudeSpectrum(
     calibration: MicCalibration?,
     options: AnalysisOptions,
 ): List<SpectrumPoint> {
-    val left = (options.leftWindowMs * sampleRate / 1000.0).toInt().coerceAtLeast(1)
-    val right = (options.rightWindowMs * sampleRate / 1000.0).toInt().coerceAtLeast(8)
-    val start = (peakIndex - left).coerceAtLeast(0)
-    val end = (peakIndex + right).coerceAtMost(ir.size)
-    val window = ir.copyOfRange(start, end)
-    taper(window, peakIndex - start)
+    val window = impulseWindowOf(ir, peakIndex, sampleRate, options)
     val n = nextPow2(max(window.size, 65_536))
     val real = DoubleArray(n)
     val imag = DoubleArray(n)

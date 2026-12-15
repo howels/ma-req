@@ -64,4 +64,58 @@ class DspParametricEqTest {
         assertEquals(1, updated.getJSONArray("filters").length())
         assertFalse(dspAppliesParametricEq(dspWithEnabled(updated, false)))
     }
+
+    @Test
+    fun parametricEqDisablesConvolution() {
+        val config = JSONObject()
+            .put("enabled", true)
+            .put(
+                "filters",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("type", "convolution")
+                            .put("enabled", true)
+                            .put("ir_id", "abc")
+                            .put("gain", -3.0),
+                    ),
+            )
+        val updated = dspWithParametricEq(config, listOf(PeqBand(100.0, -2.0, 1.41)), -1.0)
+        val filters = updated.getJSONArray("filters")
+        assertEquals(2, filters.length())
+        val convolution = filters.getJSONObject(0)
+        assertEquals("convolution", convolution.getString("type"))
+        assertFalse(convolution.getBoolean("enabled"))
+        assertEquals("", convolution.getString("ir_id"))
+        assertEquals("parametric_eq", filters.getJSONObject(1).getString("type"))
+    }
+
+    @Test
+    fun convolutionDisablesParametricEq() {
+        val config = JSONObject()
+            .put("enabled", false)
+            .put(
+                "filters",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("type", "parametric_eq")
+                            .put("enabled", true)
+                            .put("preamp", -2.0)
+                            .put("bands", JSONArray().put(JSONObject().put("frequency", 100.0))),
+                    ),
+            )
+        val updated = dspWithConvolution(config, irId = "ir123", gainDb = -1.5)
+        assertTrue(updated.getBoolean("enabled"))
+        val filters = updated.getJSONArray("filters")
+        assertEquals(2, filters.length())
+        val peq = filters.getJSONObject(0)
+        assertFalse(peq.getBoolean("enabled"))
+        assertEquals(0, peq.getJSONArray("bands").length())
+        val convolution = filters.getJSONObject(1)
+        assertEquals("convolution", convolution.getString("type"))
+        assertTrue(convolution.getBoolean("enabled"))
+        assertEquals("ir123", convolution.getString("ir_id"))
+        assertEquals(-1.5, convolution.getDouble("gain"), 1e-9)
+    }
 }

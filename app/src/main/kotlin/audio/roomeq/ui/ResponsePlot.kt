@@ -24,12 +24,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import audio.roomeq.measure.EqImmuneKind
 import audio.roomeq.measure.EqImmuneRegion
 import audio.roomeq.measure.SpectrumPoint
 import kotlin.math.ceil
@@ -44,8 +47,14 @@ private val Predicted = Color(0xFFFFB074)
 private val Reviewed = Color(0xFF7EB8A2)
 private val Grid = Color(0xFF3E4643)
 private val DeviationFill = Color(0x33FF8F3F)
-private val ImmuneBand = Color(0x55E8782E)
-private val ImmuneLegend = Color(0xFFE8782E)
+private val NullBand = Color(0x55E8782E)
+private val NullLegend = Color(0xFFE8782E)
+private val CompressionBand = Color(0x6648A0C0)
+private val CompressionFill = Color(0x5548A0C0)
+private val CompressionLine = Color(0xFF7EC8E0)
+private val CompressionLegend = Color(0xFF7EC8E0)
+private val FixedNullBand = Color(0x66C070B0)
+private val FixedNullLegend = Color(0xFFD090C8)
 private val MicCal = Color(0xFF8AA0C8)
 private val frequencyMarks = doubleArrayOf(20.0, 100.0, 1_000.0, 10_000.0, 20_000.0)
 
@@ -53,6 +62,7 @@ private val frequencyMarks = doubleArrayOf(20.0, 100.0, 1_000.0, 10_000.0, 20_00
  * Log-frequency graph. Desired is the target. Actual is the calibrated measurement.
  * Predicted and the post-EQ review are drawn when those curves exist. Mic cal is
  * the error column that was subtracted from the raw microphone spectrum.
+ * Multi-level compression score and boost-blocked bands are overlays when present.
  */
 @Composable
 fun ResponsePlot(
@@ -61,6 +71,7 @@ fun ResponsePlot(
     predicted: List<SpectrumPoint>,
     review: List<SpectrumPoint> = emptyList(),
     immune: List<EqImmuneRegion> = emptyList(),
+    compressionScore: List<SpectrumPoint> = emptyList(),
     micCalibration: List<SpectrumPoint> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
@@ -71,6 +82,10 @@ fun ResponsePlot(
             color = 0xFFB7B1A6.toInt()
         }
     }
+    val hasCompressionMap = compressionScore.size >= 2
+    val hasCompressionBand = immune.any { it.kind == EqImmuneKind.Compression }
+    val hasFixedNull = immune.any { it.kind == EqImmuneKind.FixedNull }
+    val hasRefineNull = immune.any { it.kind == EqImmuneKind.RefineNull }
     Column(modifier = modifier.fillMaxWidth()) {
         Canvas(
             Modifier
@@ -86,9 +101,15 @@ fun ResponsePlot(
             val bottom = size.height - 28.dp.toPx()
             val minHz = measured.first().hz
             val maxHz = measured.last().hz
-            val values = (measured + target + predicted + review + micCalibration).map { it.db }
+            val values = (measured + target + predicted + review + micCalibration + compressionScore)
+                .map { it.db }
             var minDb = values.minOrNull() ?: -12.0
             var maxDb = values.maxOrNull() ?: 12.0
+            if (hasCompressionMap) {
+                // Keep zero on the plot so the compression map reads as positive Δ.
+                minDb = min(minDb, -1.0)
+                maxDb = max(maxDb, compressionScore.maxOf { it.db }.coerceAtLeast(3.0))
+            }
             if (maxDb - minDb < 12.0) {
                 val mid = (maxDb + minDb) / 2.0
                 minDb = mid - 6.0
@@ -134,10 +155,37 @@ fun ResponsePlot(
                 val x1 = xOf(region.toHz.coerceIn(minHz, maxHz))
                 val bandLeft = min(x0, x1)
                 val bandWidth = max(x1, x0) - bandLeft
+                val fill = when (region.kind) {
+                    EqImmuneKind.Compression -> CompressionBand
+                    EqImmuneKind.FixedNull -> FixedNullBand
+                    EqImmuneKind.RefineNull -> NullBand
+                }
                 drawRect(
-                    color = ImmuneBand,
+                    color = fill,
                     topLeft = Offset(bandLeft, top),
                     size = Size(bandWidth.coerceAtLeast(2f), bottom - top),
+                )
+                if (region.kind == EqImmuneKind.Compression) {
+                    hatchBand(bandLeft, top, bandWidth.coerceAtLeast(2f), bottom - top, CompressionLine)
+                }
+            }
+            if (hasCompressionMap) {
+                val zeroY = yOf(0.0).coerceIn(top, bottom)
+                drawPath(
+                    compressionArea(compressionScore, ::xOf, ::yOf, zeroY),
+                    CompressionFill,
+                )
+                drawPath(
+                    curve(compressionScore, ::xOf, ::yOf),
+                    CompressionLine,
+                    style = Stroke(width = 2f),
+                )
+                drawLine(
+                    CompressionLine.copy(alpha = 0.45f),
+                    Offset(left, zeroY),
+                    Offset(right, zeroY),
+                    strokeWidth = 1f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
                 )
             }
             if (predicted.size >= 2) {
@@ -170,7 +218,9 @@ fun ResponsePlot(
             if (predicted.size >= 2) LegendItem(Predicted, "Predicted")
             if (review.size >= 2) LegendItem(Reviewed, "With EQ")
             if (micCalibration.size >= 2) LegendItem(MicCal, "Mic cal", dashed = true)
-            if (immune.isNotEmpty()) LegendItem(ImmuneLegend, "Null")
+            if (hasCompressionMap || hasCompressionBand) LegendItem(CompressionLegend, "Compression Δ")
+            if (hasFixedNull) LegendItem(FixedNullLegend, "Fixed null")
+            if (hasRefineNull) LegendItem(NullLegend, "EQ-immune")
         }
     }
 }
@@ -191,6 +241,22 @@ private fun LegendItem(color: Color, label: String, dashed: Boolean = false) {
     }
 }
 
+private fun DrawScope.hatchBand(x: Float, y: Float, width: Float, height: Float, color: Color) {
+    clipRect(x, y, x + width, y + height) {
+        val step = 8.dp.toPx()
+        var start = x - height
+        while (start < x + width) {
+            drawLine(
+                color = color.copy(alpha = 0.55f),
+                start = Offset(start, y + height),
+                end = Offset(start + height, y),
+                strokeWidth = 1.2f,
+            )
+            start += step
+        }
+    }
+}
+
 private fun curve(points: List<SpectrumPoint>, xOf: (Double) -> Float, yOf: (Double) -> Float): Path {
     return Path().apply {
         points.forEachIndexed { index, point ->
@@ -198,6 +264,24 @@ private fun curve(points: List<SpectrumPoint>, xOf: (Double) -> Float, yOf: (Dou
             val y = yOf(point.db)
             if (index == 0) moveTo(x, y) else lineTo(x, y)
         }
+    }
+}
+
+/** Fills from the compression score down to [zeroY] (0 dB on the plot). */
+private fun compressionArea(
+    score: List<SpectrumPoint>,
+    xOf: (Double) -> Float,
+    yOf: (Double) -> Float,
+    zeroY: Float,
+): Path {
+    return Path().apply {
+        if (score.isEmpty()) return@apply
+        moveTo(xOf(score.first().hz), zeroY)
+        for (point in score) {
+            lineTo(xOf(point.hz), yOf(point.db.coerceAtLeast(0.0)))
+        }
+        lineTo(xOf(score.last().hz), zeroY)
+        close()
     }
 }
 

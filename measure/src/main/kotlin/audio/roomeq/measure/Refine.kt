@@ -9,17 +9,30 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
+/** Why a frequency run refuses boost (or refine bands). */
+enum class EqImmuneKind {
+    /** Refine pass: filters predicted movement that the room did not follow. */
+    RefineNull,
+
+    /** Multi-level: quieter-minus-louder divergence after level alignment. */
+    Compression,
+
+    /** Multi-level: deep notch that does not change with drive. */
+    FixedNull,
+}
+
 /**
- * A run of frequencies where the equaliser predicted a move toward the target
- * and the refine measurement did not follow.
+ * A run of frequencies where boost is refused or refine bands are withheld.
+ * [kind] distinguishes refine nulls from multi-level compression maps.
  */
 data class EqImmuneRegion(
     val fromHz: Double,
     val toHz: Double,
-    /** Mean predicted reduction in absolute error, dB. */
+    /** Mean predicted reduction in absolute error, dB. For compression, mean Δ. */
     val predictedImprovementDb: Double,
-    /** Mean observed reduction in absolute error, dB. */
+    /** Mean observed reduction in absolute error, dB. Zero for multi-level maps. */
     val observedImprovementDb: Double,
+    val kind: EqImmuneKind = EqImmuneKind.RefineNull,
 ) {
     fun contains(hz: Double): Boolean = hz in fromHz..toHz
 }
@@ -61,11 +74,17 @@ data class RememberedApo(
     val bandCount: Int get() = bands.size
 }
 
-/** Name stored with the preset. Flat and the gentle bass shelf are the built-in curves. */
-fun targetCurveName(target: TargetCurve): String = when {
-    target.bassShelfDb == 0.0 && target.tiltDbPerOctave == 0.0 -> "Flat"
-    target.bassShelfDb == 3.0 && target.bassCornerHz == 120.0 && target.tiltDbPerOctave == 0.0 -> "Gentle bass"
-    else -> "Custom"
+/** Name stored with the preset for the built-in relative targets. */
+fun targetCurveName(target: TargetCurve): String = when (target) {
+    TargetCurve.Flat -> "Flat"
+    TargetCurve.Harman -> "Harman"
+    TargetCurve.Bk5128 -> "B&K 5128"
+    else -> when {
+        target.bassShelfDb == 0.0 && target.trebleShelfDb == 0.0 && target.tiltDbPerOctave == 0.0 -> "Flat"
+        // Legacy +3 dB shelf from older builds.
+        target.bassShelfDb == 3.0 && target.bassCornerHz == 120.0 && target.tiltDbPerOctave == 0.0 -> "Gentle bass"
+        else -> "Custom"
+    }
 }
 
 data class RefineOptions(
@@ -212,6 +231,7 @@ fun detectEqImmuneRegions(
                 toHz = to * pad,
                 predictedImprovementDb = sumPredicted / count,
                 observedImprovementDb = sumObserved / count,
+                kind = EqImmuneKind.RefineNull,
             )
         }
         index = end + 1
@@ -409,6 +429,7 @@ private fun unionImmune(regions: List<EqImmuneRegion>): List<EqImmuneRegion> {
                 toHz = max(current.toHz, next.toHz),
                 predictedImprovementDb = max(current.predictedImprovementDb, next.predictedImprovementDb),
                 observedImprovementDb = min(current.observedImprovementDb, next.observedImprovementDb),
+                kind = current.kind,
             )
         } else {
             merged += current

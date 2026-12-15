@@ -27,3 +27,4 @@ tools/.sendspin-lab-creds.json
 measure/tools/.sendspin-lab-creds.json
 **/__pycache__/
 *.pyc
+.tmp-icon-preview/

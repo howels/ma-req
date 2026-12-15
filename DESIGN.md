@@ -1,10 +1,10 @@
 # MA-REQ
 
-The app measures a loudspeaker and the room together. Music Assistant plays a sweep on the chosen player. The phone records it with a calibrated microphone. The result is a parametric EQ for that player, applied over the Music Assistant API or exported as Equalizer APO text. A second sweep, taken with that EQ enabled, reports the deviation that remains.
+The app measures a loudspeaker and the room together. Music Assistant plays a sweep on the chosen player. The phone records it with a calibrated microphone. Measure offers one deliverable at a time: a parametric EQ (APO text / Music Assistant Parametric EQ) or a minimum-phase convolution impulse response (WAV for Music Assistant Convolution). Apply to player enables the chosen path and disables the other on that player so both are not combined. A second sweep, taken with the correction enabled, reports the deviation that remains.
 
 ## Signal path
 
-1. The phone generates a 12 second exponential sine sweep from 20 Hz to 20 kHz. The phone HTTP source encodes it as a stereo 16-bit FLAC peaking at −3 dBFS. Both channels carry the same sweep, so the pair is measured as one source. FLAC is lossless; Farina deconvolution still sees sample-accurate PCM after Music Assistant decodes the file. The Music Assistant file source uses the generated sweep only for analysis.
+1. The phone generates a 12 second exponential sine sweep from 20 Hz to 20 kHz. The phone HTTP source encodes it as a stereo 16-bit FLAC peaking at −3 dBFS by default. Both channels normally carry the same sweep, so the pair is measured as one source. Optional separate left and right sweeps put the stimulus on one channel and silence on the other. Multi-level guardrails lower the digital peak (−9 dBFS and −15 dBFS) at the same Music Assistant volume so compression and fixed nulls can be mapped. FLAC is lossless; Farina deconvolution still sees sample-accurate PCM after Music Assistant decodes the file. The Music Assistant file source uses the generated sweep only for analysis.
 2. With the phone HTTP source, the phone serves that FLAC as `audio/flac`. The server listens on every interface and answers several downloads at once, because Music Assistant fetches the file more than once before it will play. The path is a fresh identifier for each measurement. The advertised host is this device’s address at measurement start, or Setup’s optional sweep host override when that address is not reachable (an emulator). Loopback is rejected: Music Assistant would request the file from itself and find nothing to play. The Music Assistant file source does not serve this URL.
 3. The app calls `player_queues/play_media` with the sweep URL, or with the Music Assistant file URI, and `option` `replace`. The queue id is the player id.
 4. Recording starts before playback. The capture is the sweep length, plus 8 seconds for Music Assistant to start, plus 3 seconds of decay.
@@ -12,9 +12,27 @@ The app measures a loudspeaker and the room together. Music Assistant plays a sw
 6. A window from 2 ms before the peak to 500 ms after it is transformed, smoothed at one-sixth octave, and corrected by the microphone calibration. The curve is normalised to 0 dB at 1 kHz.
 7. A fitter places peaking bands against the selected target. The default is up to 16 bands, a 9 dB boost ceiling, and a 12 dB cut ceiling. Gain follows the remaining error, so later bands are often smaller than the ceiling. Measure can raise the band count to 24 and the boost ceiling to 12 dB, or lower both. The preamp is the negative of any net boost, so the chain does not raise the peak digital level.
 
+## Stereo, multi-position, and multi-level
+
+These options need the phone HTTP sweep source. Sendspin and Music Assistant file URIs stay mono-pair at one level and one seat.
+
+**Stereo L/R.** Measure plays a left-only FLAC, then a right-only FLAC, with the microphone fixed. Each channel is fitted on its own. The response graph and the Music Assistant Apply to player path use the power average of the two spectra (shared parametric EQ). The exported APO text uses `Channel: L` and `Channel: R` blocks for tools that honour per-channel lines. Music Assistant Import APO/REW Preset without a channel selector still expects a shared preset; use Apply to player or a mono export when the player cannot take separate channels.
+
+**Multi-position.** Measure stores one capture per seat (1–3). After the last seat, spectra that share the frequency grid are power-averaged, then fitted once. Optional DSP bypass stays off across the session until the fit finishes or the operator cancels. Clearing the session drops stored seats without writing a preset.
+
+**Multi-level guardrail.** At each seat (and each stereo channel when stereo is on), Measure captures at 0 dB, −6 dB, and −12 dB relative digital drive by changing the FLAC peak. Spectra are aligned at 1 kHz. The quieter-minus-louder divergence is the compression score curve. Regions where that score rises are treated as compression; deep notches that do not move with level are treated as fixed nulls. Those regions enter the fitter as boost-blocked bands (cuts may still land there). The response graph overlays the score as a teal filled map, hatches compression bands, and marks fixed nulls in a separate colour from refine EQ-immune nulls. This is a safety and honesty policy for peaking EQ, not a near-field cabinet measurement and not mixed-phase FIR.
+
 Measurement does not write Music Assistant DSP by default. It plays the sweep, records, and writes an APO file for manual import. An optional toggle temporarily disables the player DSP chain for the first sweep and restores it afterwards, so the sweep is the room and the loudspeaker alone. Leave that toggle off when the DSP API is unavailable or when EQ is already cleared on the player.
 
-After a successful fit, Measure can write the peaking bands and preamp into the selected player’s parametric EQ with `config/players/dsp/save`. That needs a Music Assistant login with `config.players.write` (builtin admins hold `*`). The Apply to player button stays disabled without that scope. An optional “Apply EQ to the player after measure” switch runs the same write automatically when the login allows it. The write replaces the first `parametric_eq` filter (or appends one), enables the DSP chain, and leaves other filters in place.
+After a successful fit, Measure can write the chosen deliverable to the player. That needs a Music Assistant login with `config.players.write` (builtin admins hold `*`). The Apply to player button stays disabled without that scope. An optional “Apply EQ to the player after measure” switch runs the same write automatically when the login allows it.
+
+**Parametric EQ.** Replaces the first `parametric_eq` filter (or appends one), enables the DSP chain, disables every `convolution` filter, and leaves other filters in place.
+
+**Convolution IR.** Designs a minimum-phase FIR from the calibrated spectrum (and L/R spectra when stereo measure is on) toward the selected target, with the same boost ceiling and multi-level `noBoost` regions as the peaking fitter. An optional bass-boost taper (default on, floor 40 Hz) zeroes positive boost below the floor and ramps quadratically to full by `max(floor+60, 100)` Hz; cuts are unchanged. The same taper applies to parametric EQ. The FIR length is an 8192-point FFT at the measurement sample rate (typically 48 kHz). Music Assistant resamples the IR to each stream rate, so one file covers 44.1–192 kHz content. Export is a mono or stereo 16-bit WAV; time-domain peaks above unity are scaled so PCM does not clip. Apply uploads it with `config/dsp_irs/upload`, then writes a `convolution` filter (`ir_id`, `gain`) via `config/players/dsp/save`, and disables every `parametric_eq` on that player. Refine stays parametric-only.
+
+**Generate room EQ from one capture.** After a successful measure the averaged spectra (and L/R when stereo) stay in memory. In Output, change deliverable, target, bands, max boost, or bass taper, then Generate room EQ — no new sweep. A previously exported capture zip can be imported under Capture to restore that session for the same path; the zip is rewritten when channel artefacts are present. Multi-level `noBoost` regions are kept from the live measure; an imported zip that predates that data rebuilds without those guardrails.
+
+**Full capture export.** An optional Measure toggle retains the windowed Farina IR, the raw 0 dB microphone recording, measured/target/predicted spectra (including per-channel spectra when stereo), and the correction WAV when Convolution is selected. After the fit it builds a zip for offline diagnosis and later import. Multi-position sessions keep the last seat’s time-domain captures; the shared spectrum in the zip is the averaged fit input.
 
 ## Review
 
@@ -48,7 +66,7 @@ The loop stops when the incremental fit adds no useful band, or when the only re
 
 ## APO preset
 
-The export matches the text Music Assistant writes from Parametric EQ → Export APO Preset, which Import APO/REW Preset reads back. There is no `Channel:` line, so the import applies to all channels and replaces the bands already in the equaliser.
+The export matches the text Music Assistant writes from Parametric EQ → Export APO Preset, which Import APO/REW Preset reads back. The mono form has no `Channel:` line, so the import applies to all channels and replaces the bands already in the equaliser. A stereo measure writes `Channel: L` and `Channel: R` blocks before each channel’s preamp and filters.
 
 ```
 Preamp: -2.40 dB
@@ -90,7 +108,7 @@ The phone HTTP source needs the player host to be able to open a TCP connection 
 
 ## Limits
 
-Music Assistant may re-encode the FLAC, and the player may resample it. A constant delay does not move the frequency response. A process that changes the sweep, including a loudness control left on at the player, does. Separate left and right sweeps and absolute SPL are not part of this version. The window includes the room. It is not an anechoic loudspeaker measurement.
+Music Assistant may re-encode the FLAC, and the player may resample it. A constant delay does not move the frequency response. A process that changes the sweep, including a loudness control left on at the player, does. Absolute SPL and mixed-phase FIR are not part of this version. Convolution export is minimum-phase only. The window includes the room. It is not an anechoic loudspeaker measurement. Per-channel Music Assistant DSP depends on the player; many endpoints share one parametric EQ. Stereo convolution uses a two-channel IR (L→L, R→R), which Music Assistant accepts; true four-channel IRs are rejected by the server.
 
 ## Sweep source
 

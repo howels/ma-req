@@ -18,12 +18,20 @@ import androidx.lifecycle.viewModelScope
 import audio.roomeq.audio.Capture
 import audio.roomeq.audio.MicInput
 import audio.roomeq.audio.MicRecorder
+import audio.roomeq.audio.dspWithConvolution
 import audio.roomeq.audio.dspWithEnabled
 import audio.roomeq.audio.dspWithParametricEq
 import audio.roomeq.audio.preferredSampleRate
 import audio.roomeq.audio.sweepEndpoint
 import audio.roomeq.export.ApoMemory
+import audio.roomeq.export.CaptureBundleInput
+import audio.roomeq.export.CaptureChannelArtifact
 import audio.roomeq.export.apoFileName
+import audio.roomeq.export.buildCaptureZip
+import audio.roomeq.export.captureZipFileName
+import audio.roomeq.export.irFileName
+import audio.roomeq.export.parseCaptureZip
+import android.util.Base64
 import audio.roomeq.mass.DiscoveredMass
 import audio.roomeq.mass.MassCredentials
 import audio.roomeq.mass.MassDiscovery
@@ -49,12 +57,23 @@ import audio.roomeq.measure.SweepStimulus
 import audio.roomeq.measure.EqTarget
 import audio.roomeq.measure.eqTargetFromPreferences
 import audio.roomeq.measure.sweepMediaToPlay
+import audio.roomeq.measure.LevelSpectrum
+import audio.roomeq.measure.SweepChannel
+import audio.roomeq.measure.BASS_BOOST_TAPER_FLOOR_HZ
 import audio.roomeq.measure.analyse
+import audio.roomeq.measure.analyseSpectrum
+import audio.roomeq.measure.averageSpectra
 import audio.roomeq.measure.demoAnalysisResult
+import audio.roomeq.measure.designCorrectionFir
+import audio.roomeq.measure.designStereoCorrectionFir
+import audio.roomeq.measure.detectCompressionRegions
+import audio.roomeq.measure.maxCompressionScores
 import audio.roomeq.measure.deviationBetween
 import audio.roomeq.measure.deviationFromTarget
 import audio.roomeq.measure.equalizerApoPreset
+import audio.roomeq.measure.equalizerApoPresetStereo
 import audio.roomeq.measure.identifyCalibrationMic
+import audio.roomeq.measure.impulseWav
 import audio.roomeq.measure.targetCurveName
 import audio.roomeq.cal.CalibrationStore
 import audio.roomeq.cal.FactoryCalibrationClient
@@ -68,7 +87,6 @@ import audio.roomeq.measure.refineParametricEq
 import audio.roomeq.measure.resampleSpectrum
 import audio.roomeq.measure.spectrumOf
 import audio.roomeq.measure.stereoFlac
-import audio.roomeq.measure.targetCurveName
 import audio.roomeq.measure.withEqualiser
 import audio.roomeq.sendspin.SENDSPIN_SAMPLE_RATES
 import audio.roomeq.sendspin.SOURCE_ALLOW_TIMEOUT_MS
@@ -91,7 +109,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
@@ -152,6 +172,8 @@ data class RoomEqUiState(
     val refineStopped: Boolean = false,
     val refineBandCount: Int = 0,
     val immune: List<EqImmuneRegion> = emptyList(),
+    /** Quieter-minus-louder Δ from multi-level measure; empty when that guardrail is off. */
+    val compressionScore: List<SpectrumPoint> = emptyList(),
     val achievable: Deviation? = null,
     val refineStatus: String = "",
     val resultPlayerId: String? = null,
@@ -175,6 +197,33 @@ data class RoomEqUiState(
     /** After a successful measure, push the fitted PEQ to the selected player. */
     val autoApplyDsp: Boolean = false,
     val applyDspStatus: String = "",
+    /** Separate left and right sweeps (phone HTTP only). */
+    val stereoLr: Boolean = false,
+    /** Mic positions to average before fitting (1–3). */
+    val positionCount: Int = 1,
+    /** Positions stored so far in the current multi-seat session. */
+    val positionsCaptured: Int = 0,
+    /** Extra quieter sweeps to map compression / fixed nulls (phone HTTP only). */
+    val multiLevel: Boolean = false,
+    val leftResult: AnalysisResult? = null,
+    val rightResult: AnalysisResult? = null,
+    /** Parametric EQ or convolution IR. Apply enables one and disables the other. */
+    val deliverableMode: DeliverableMode = DeliverableMode.ParametricEq,
+    /** WAV bytes for Music Assistant Convolution when [deliverableMode] is Convolution. */
+    val convolutionWav: ByteArray? = null,
+    val convolutionFileName: String = "",
+    val convolutionGainDb: Double = 0.0,
+    val convolutionIrId: String = "",
+    /** Keep measured IR, raw recording, and spectra for a diagnostic zip after measure. */
+    val fullCaptureExport: Boolean = false,
+    val captureZip: ByteArray? = null,
+    val captureZipName: String = "",
+    /** Taper positive bass boost so small speakers are not driven into nulls. */
+    val bassBoostTaper: Boolean = true,
+    /** Floor Hz for the bass-boost taper when [bassBoostTaper] is on. */
+    val bassBoostTaperFloorHz: Float = 40f,
+    /** True when a real measure session is retained for Rebuild export. */
+    val canRebuildExport: Boolean = false,
 )
 
 class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
@@ -228,6 +277,17 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     private val calibrationStore = CalibrationStore(app)
     private var measureJob: Job? = null
     private var sendspinPresenceJob: Job? = null
+    private val pendingLeftSpectra = ArrayList<List<SpectrumPoint>>()
+    private val pendingRightSpectra = ArrayList<List<SpectrumPoint>>()
+    private var sessionNoBoost: List<EqImmuneRegion> = emptyList()
+    private val sessionCompressionScores = ArrayList<List<SpectrumPoint>>()
+    /** Last 0 dB full-level capture per channel when [RoomEqUiState.fullCaptureExport] is on. */
+    private val pendingCaptureArtifacts = LinkedHashMap<String, CaptureChannelArtifact>()
+    private var sessionSampleRate: Int = 48_000
+    /** Spectra from the last successful measure; used by Rebuild export. */
+    private var lastMeasureSession: LastMeasureSession? = null
+    /** DSP config saved while a multi-position session holds the optional bypass. */
+    private var multiPositionDspSnapshot: JSONObject? = null
     private var sendspinPresenceUplink: SendspinSourceClient? = null
     private var sendspinPresenceLink: SendspinLink? = null
     private var sendspinPresenceOwnedByMeasure = false
@@ -297,6 +357,13 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 ?.let { it != "[]" && it.isNotBlank() } == true,
             sendspinAutoPair = prefs.getBoolean(SENDSPIN_AUTO_PAIR_PREF, true),
             autoApplyDsp = prefs.getBoolean(AUTO_APPLY_DSP_PREF, false),
+            stereoLr = prefs.getBoolean(STEREO_LR_PREF, false),
+            positionCount = prefs.getInt(POSITION_COUNT_PREF, 1).coerceIn(1, 3),
+            multiLevel = prefs.getBoolean(MULTI_LEVEL_PREF, false),
+            deliverableMode = DeliverableMode.fromStored(prefs.getString(DeliverableMode.PREF_KEY, null)),
+            fullCaptureExport = prefs.getBoolean(FULL_CAPTURE_PREF, false),
+            bassBoostTaper = prefs.getBoolean(BASS_TAPER_PREF, true),
+            bassBoostTaperFloorHz = nearestTaperFloor(prefs.getFloat(BASS_TAPER_FLOOR_PREF, 40f)),
         )
         if (sweepSource == SweepSource.Sendspin) {
             refreshSendspinPairingState()
@@ -380,6 +447,213 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(bypassDsp = enabled) }
     }
 
+    fun setStereoLr(enabled: Boolean) {
+        prefs.edit().putBoolean(STEREO_LR_PREF, enabled).apply()
+        clearPositionSession()
+        _state.update { it.copy(stereoLr = enabled, positionsCaptured = 0) }
+    }
+
+    fun setPositionCount(count: Int) {
+        val clamped = count.coerceIn(1, 3)
+        prefs.edit().putInt(POSITION_COUNT_PREF, clamped).apply()
+        clearPositionSession()
+        _state.update { it.copy(positionCount = clamped, positionsCaptured = 0) }
+    }
+
+    fun setMultiLevel(enabled: Boolean) {
+        prefs.edit().putBoolean(MULTI_LEVEL_PREF, enabled).apply()
+        clearPositionSession()
+        _state.update { it.copy(multiLevel = enabled, positionsCaptured = 0) }
+    }
+
+    fun setDeliverableMode(mode: DeliverableMode) {
+        prefs.edit().putString(DeliverableMode.PREF_KEY, mode.name).apply()
+        _state.update {
+            it.copy(
+                deliverableMode = mode,
+                // Clear the other artefact so Export/Apply cannot mix modes.
+                preset = if (mode == DeliverableMode.ParametricEq) it.preset else "",
+                convolutionWav = if (mode == DeliverableMode.Convolution) it.convolutionWav else null,
+                convolutionFileName = if (mode == DeliverableMode.Convolution) it.convolutionFileName else "",
+                convolutionIrId = "",
+                error = null,
+            )
+        }
+    }
+
+    fun setFullCaptureExport(enabled: Boolean) {
+        prefs.edit().putBoolean(FULL_CAPTURE_PREF, enabled).apply()
+        _state.update {
+            it.copy(
+                fullCaptureExport = enabled,
+                captureZip = if (enabled) it.captureZip else null,
+                captureZipName = if (enabled) it.captureZipName else "",
+            )
+        }
+    }
+
+    fun setBassBoostTaper(enabled: Boolean) {
+        prefs.edit().putBoolean(BASS_TAPER_PREF, enabled).apply()
+        _state.update { it.copy(bassBoostTaper = enabled) }
+    }
+
+    fun setBassBoostTaperFloorHz(hz: Float) {
+        val floor = nearestTaperFloor(hz)
+        prefs.edit().putFloat(BASS_TAPER_FLOOR_PREF, floor).apply()
+        _state.update { it.copy(bassBoostTaperFloorHz = floor) }
+    }
+
+    /**
+     * Re-fit and rebuild PEQ / IR / capture zip from the last measure using the
+     * current target, deliverable, fit limits, and bass-boost taper. No new sweep.
+     */
+    fun rebuildExport() {
+        if (_state.value.busy) return
+        val session = lastMeasureSession ?: run {
+            showError("Measure a room before rebuilding the export")
+            return
+        }
+        measureJob?.cancel()
+        measureJob = viewModelScope.launch {
+            applySessionExport(session, statusOk = "Room EQ generated")
+        }
+    }
+
+    /** Load a previously exported capture zip and retain it for Rebuild export. */
+    fun importCaptureZip(bytes: ByteArray) {
+        if (_state.value.busy) return
+        measureJob?.cancel()
+        measureJob = viewModelScope.launch {
+            try {
+                val imported = withContext(Dispatchers.Default) { parseCaptureZip(bytes) }
+                val playerId = _state.value.selectedPlayerId ?: "imported"
+                val playerName = imported.playerName
+                    ?: _state.value.players.firstOrNull { it.id == playerId }?.name
+                    ?: "imported"
+                val session = LastMeasureSession(
+                    leftMeasured = imported.leftMeasured,
+                    rightMeasured = imported.rightMeasured,
+                    sharedMeasured = imported.sharedMeasured,
+                    noBoost = emptyList(),
+                    compressionScore = emptyList(),
+                    sampleRate = imported.sampleRate,
+                    playerId = playerId,
+                    playerName = playerName,
+                    stereoLr = imported.stereoLr,
+                    extraWarnings = imported.notes,
+                    captureArtifacts = imported.channels,
+                )
+                lastMeasureSession = session
+                applySessionExport(session, statusOk = "Capture imported")
+            } catch (e: CancellationException) {
+                _state.update { it.copy(busy = false, status = "Import cancelled") }
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        status = "",
+                        error = e.message?.takeIf { msg -> msg.isNotBlank() }
+                            ?: "Could not import the capture zip",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun applySessionExport(session: LastMeasureSession, statusOk: String) {
+        val snapshot = _state.value
+        _state.update {
+            it.copy(busy = true, error = null, status = statusOk, applyDspStatus = "")
+        }
+        try {
+            val fitted = withContext(Dispatchers.Default) {
+                fitDeliverableFromSession(session, snapshot, calibration)
+            }
+            apoMemory.save(fitted.remembered)
+            _state.update {
+                it.copy(
+                    busy = false,
+                    status = statusOk,
+                    result = fitted.displayResult,
+                    leftResult = fitted.leftFitted,
+                    rightResult = fitted.rightFitted,
+                    notes = fitted.displayResult.warnings,
+                    preset = fitted.preset,
+                    presetName = fitted.presetName,
+                    refineLabel = if (fitted.convolution != null) "" else presetLabel(fitted.remembered),
+                    refineTarget = targetCurveName(snapshot.target.curve),
+                    refineStopped = fitted.convolution != null,
+                    refineBandCount = fitted.displayResult.bands.size,
+                    immune = session.noBoost,
+                    compressionScore = session.compressionScore,
+                    achievable = null,
+                    refineStatus = "",
+                    resultPlayerId = session.playerId,
+                    convolutionWav = fitted.convolution?.wav,
+                    convolutionFileName = fitted.convolution?.fileName.orEmpty(),
+                    convolutionGainDb = fitted.convolution?.gainDb ?: 0.0,
+                    convolutionIrId = "",
+                    captureZip = fitted.captureZip,
+                    captureZipName = fitted.captureZipName,
+                    canRebuildExport = true,
+                    review = emptyList(),
+                    reviewNotes = emptyList(),
+                    residual = null,
+                    predictionError = null,
+                )
+            }
+        } catch (e: CancellationException) {
+            _state.update { it.copy(busy = false, status = "Cancelled") }
+            throw e
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(
+                    busy = false,
+                    status = "",
+                    error = e.message?.takeIf { msg -> msg.isNotBlank() } ?: "Could not rebuild the export",
+                )
+            }
+        }
+    }
+
+    fun clearMultiPosition() {
+        clearPositionSession()
+        _state.update { it.copy(positionsCaptured = 0, status = "Multi-position session cleared") }
+    }
+
+    /**
+     * Drops in-progress multi-position spectra. If Measure had bypassed DSP for
+     * the multi-seat session, restores that saved config on Music Assistant.
+     */
+    private fun clearPositionSession() {
+        val heldDsp = multiPositionDspSnapshot
+        val playerId = _state.value.selectedPlayerId
+        multiPositionDspSnapshot = null
+        pendingLeftSpectra.clear()
+        pendingRightSpectra.clear()
+        sessionNoBoost = emptyList()
+        sessionCompressionScores.clear()
+        pendingCaptureArtifacts.clear()
+        if (heldDsp != null && playerId != null) {
+            restoreMultiPositionDsp(playerId, heldDsp)
+        }
+    }
+
+    private fun restoreMultiPositionDsp(playerId: String, heldDsp: JSONObject) {
+        viewModelScope.launch {
+            try {
+                client.saveDsp(playerId, heldDsp)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        error = "DSP is still bypassed. Re-enable it on the player. ${e.message.orEmpty()}".trim(),
+                    )
+                }
+            }
+        }
+    }
+
     fun setTarget(target: EqTarget) {
         prefs.edit()
             .putString("target_curve", target.name)
@@ -401,6 +675,10 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setSweepSource(source: SweepSource) {
+        if (source != SweepSource.PhoneHttp) {
+            clearPositionSession()
+            _state.update { it.copy(positionsCaptured = 0) }
+        }
         SweepSourcePrefs.write(source) { key, value ->
             prefs.edit().putString(key, value).apply()
         }
@@ -592,8 +870,9 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Write the fitted (or remembered) peaking EQ onto the selected player's
+     * Write the fitted peaking EQ or convolution IR onto the selected player's
      * Music Assistant DSP chain. Requires `config.players.write`.
+     * Parametric and convolution are alternatives: one is enabled, the other disabled.
      */
     fun applyPresetToPlayer() {
         val snapshot = _state.value
@@ -618,6 +897,12 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        if (snapshot.deliverableMode == DeliverableMode.Convolution && snapshot.convolutionWav == null) {
+            _state.update {
+                it.copy(error = getApplication<Application>().getString(R.string.apply_dsp_need_ir))
+            }
+            return
+        }
         viewModelScope.launch {
             _state.update {
                 it.copy(
@@ -628,7 +913,17 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             try {
-                applyParametricEqToPlayer(player.id, result.bands, result.preampDb)
+                when (snapshot.deliverableMode) {
+                    DeliverableMode.ParametricEq ->
+                        applyParametricEqToPlayer(player.id, result.bands, result.preampDb)
+                    DeliverableMode.Convolution ->
+                        applyConvolutionToPlayer(
+                            playerId = player.id,
+                            playerName = player.name,
+                            wav = snapshot.convolutionWav!!,
+                            gainDb = snapshot.convolutionGainDb,
+                        )
+                }
                 _state.update {
                     it.copy(
                         busy = false,
@@ -995,6 +1290,16 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        val advanced =
+            snapshot.stereoLr || snapshot.multiLevel || snapshot.positionCount > 1
+        if (advanced && snapshot.sweepSource != SweepSource.PhoneHttp) {
+            _state.update {
+                it.copy(
+                    error = "Stereo, multi-position, and multi-level need the phone HTTP sweep source.",
+                )
+            }
+            return
+        }
         val calibrationSnapshot = calibration
         measureJob?.cancel()
         measureJob = viewModelScope.launch {
@@ -1039,6 +1344,12 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (snapshot.busy) return
+        if (snapshot.deliverableMode == DeliverableMode.Convolution) {
+            _state.update {
+                it.copy(error = getApplication<Application>().getString(R.string.refine_convolution_only))
+            }
+            return
+        }
         val player = snapshot.players.firstOrNull { it.id == snapshot.selectedPlayerId }
         val input = snapshot.inputs.firstOrNull { it.id == snapshot.selectedInputId }
         if (!snapshot.connected || player == null || input == null) {
@@ -1115,14 +1426,27 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 refineStopped = false,
                 refineBandCount = demo.bands.size,
                 immune = emptyList(),
+                compressionScore = emptyList(),
                 achievable = null,
                 refineStatus = "",
                 resultPlayerId = "demo",
+                leftResult = null,
+                rightResult = null,
+                convolutionWav = null,
+                convolutionFileName = "",
+                convolutionGainDb = 0.0,
+                convolutionIrId = "",
+                positionsCaptured = 0,
+                captureZip = null,
+                captureZipName = "",
+                canRebuildExport = false,
                 status = "",
                 error = null,
                 busy = false,
             )
         }
+        lastMeasureSession = null
+        clearPositionSession()
     }
 
     private suspend fun runMeasurement(
@@ -1131,28 +1455,44 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         snapshot: RoomEqUiState,
         micCalibration: MicCalibration?,
     ) {
-        var server: SweepHttpServer? = null
+        var activeServer: SweepHttpServer? = null
         var bypassed = false
         var dspSnapshot: JSONObject? = null
         var played = false
         var measured: AnalysisResult? = null
+        var restoreDsp = true
         val app = getApplication<Application>()
+        val startingSession = snapshot.positionsCaptured == 0
+        if (startingSession) {
+            clearPositionSession()
+            lastMeasureSession = null
+        }
         _state.update {
             it.copy(
                 busy = true,
                 error = null,
-                result = null,
-                preset = "",
-                notes = emptyList(),
+                result = if (startingSession) null else it.result,
+                leftResult = if (startingSession) null else it.leftResult,
+                rightResult = if (startingSession) null else it.rightResult,
+                convolutionWav = if (startingSession) null else it.convolutionWav,
+                convolutionFileName = if (startingSession) "" else it.convolutionFileName,
+                convolutionGainDb = if (startingSession) 0.0 else it.convolutionGainDb,
+                convolutionIrId = if (startingSession) "" else it.convolutionIrId,
+                captureZip = if (startingSession) null else it.captureZip,
+                captureZipName = if (startingSession) "" else it.captureZipName,
+                canRebuildExport = if (startingSession) false else it.canRebuildExport,
+                preset = if (startingSession) "" else it.preset,
+                notes = if (startingSession) emptyList() else it.notes,
                 review = emptyList(),
                 reviewNotes = emptyList(),
                 residual = null,
                 predictionError = null,
-                refineLabel = "",
-                refineTarget = "",
-                refineStopped = false,
-                refineBandCount = 0,
-                immune = emptyList(),
+                refineLabel = if (startingSession) "" else it.refineLabel,
+                refineTarget = if (startingSession) "" else it.refineTarget,
+                refineStopped = if (startingSession) false else it.refineStopped,
+                refineBandCount = if (startingSession) 0 else it.refineBandCount,
+                immune = if (startingSession) emptyList() else it.immune,
+                compressionScore = if (startingSession) emptyList() else it.compressionScore,
                 achievable = null,
                 refineStatus = "",
                 applyDspStatus = "",
@@ -1162,64 +1502,215 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         try {
             requirePlayableSweep(snapshot.sweepSource, snapshot.massSweepUri)
             if (snapshot.bypassDsp) {
-                _state.update { it.copy(status = "Bypassing DSP") }
-                dspSnapshot = client.dspConfig(player.id)
-                if (dspSnapshot.optBoolean("enabled", false)) {
-                    client.saveDsp(player.id, dspWithEnabled(dspSnapshot, false))
+                val held = multiPositionDspSnapshot
+                if (!startingSession && held != null) {
+                    dspSnapshot = held
                     bypassed = true
+                } else {
+                    _state.update { it.copy(status = "Bypassing DSP") }
+                    dspSnapshot = client.dspConfig(player.id)
+                    if (dspSnapshot!!.optBoolean("enabled", false)) {
+                        client.saveDsp(player.id, dspWithEnabled(dspSnapshot!!, false))
+                        bypassed = true
+                        if (snapshot.positionCount > 1) {
+                            multiPositionDspSnapshot = dspSnapshot
+                        }
+                    }
                 }
             }
-            val session = playAndRecord(
-                player,
-                input,
-                snapshot.volume,
-                snapshot.sweepSource,
-                snapshot.massSweepUri,
-            ) { status ->
-                _state.update { it.copy(status = status) }
-            }
-            server = session.server
-            played = true
-            _state.update { it.copy(status = "Fitting the equaliser") }
             val options = analysisOptions(snapshot)
-            val result = withContext(Dispatchers.Default) {
-                analyse(session.capture.samples, session.stimulus, micCalibration, options)
+            val relativeLevels =
+                if (snapshot.multiLevel) listOf(0.0, -6.0, -12.0) else listOf(0.0)
+            val channels =
+                if (snapshot.stereoLr) {
+                    listOf(SweepChannel.Left, SweepChannel.Right)
+                } else {
+                    listOf(SweepChannel.Both)
+                }
+            val positionIndex = snapshot.positionsCaptured + 1
+            val sourceNameNotes = ArrayList<String>()
+            var leftSpectrum: List<SpectrumPoint>? = null
+            var rightSpectrum: List<SpectrumPoint>? = null
+            for (channel in channels) {
+                val levelCaptures = ArrayList<LevelSpectrum>()
+                for (relativeDb in relativeLevels) {
+                    val channelLabel = when (channel) {
+                        SweepChannel.Both -> "stereo pair"
+                        SweepChannel.Left -> "left"
+                        SweepChannel.Right -> "right"
+                    }
+                    val levelLabel =
+                        if (relativeLevels.size == 1) channelLabel
+                        else "$channelLabel at ${relativeDb.toInt()} dB digital"
+                    val positionLabel =
+                        if (snapshot.positionCount > 1) {
+                            "Position $positionIndex of ${snapshot.positionCount}. "
+                        } else {
+                            ""
+                        }
+                    activeServer?.stop()
+                    activeServer = null
+                    val peakDbfs = -3.0 + relativeDb
+                    val session = playAndRecord(
+                        player = player,
+                        input = input,
+                        volume = snapshot.volume,
+                        source = snapshot.sweepSource,
+                        massUri = snapshot.massSweepUri,
+                        channel = channel,
+                        peakDbfs = peakDbfs,
+                    ) { status ->
+                        _state.update { it.copy(status = "$positionLabel$levelLabel. $status") }
+                    }
+                    activeServer = session.server
+                    played = true
+                    sessionSampleRate = session.stimulus.sampleRate
+                    val capture = withContext(Dispatchers.Default) {
+                        spectrumOf(session.capture.samples, session.stimulus, micCalibration, options)
+                    }
+                    sourceNameNotes += captureNotes(
+                        capture.warnings,
+                        input,
+                        snapshot.selectedMic,
+                        session.capture.sourceName,
+                    )
+                    levelCaptures += LevelSpectrum(relativeDb, capture.measured)
+                    if (snapshot.fullCaptureExport && relativeDb == 0.0) {
+                        val label = when (channel) {
+                            SweepChannel.Both -> "mono"
+                            SweepChannel.Left -> "L"
+                            SweepChannel.Right -> "R"
+                        }
+                        pendingCaptureArtifacts[label] = CaptureChannelArtifact(
+                            label = label,
+                            impulseWindow = capture.impulseWindow.copyOf(),
+                            recording = session.capture.samples.copyOf(),
+                            spectrum = capture.measured,
+                            acousticDelaySeconds = capture.acousticDelaySeconds,
+                            impulseContrastDb = capture.impulseContrastDb,
+                            recordedPeak = capture.recordedPeak,
+                        )
+                    }
+                    try {
+                        client.stop(player.id)
+                    } catch (_: Exception) {
+                    }
+                    activeServer?.stop()
+                    activeServer = null
+                }
+                val fullLevel = levelCaptures.first { it.relativeVolumeDb == 0.0 }.spectrum
+                when (channel) {
+                    SweepChannel.Both, SweepChannel.Left -> leftSpectrum = fullLevel
+                    SweepChannel.Right -> rightSpectrum = fullLevel
+                }
+                if (levelCaptures.size >= 2) {
+                    val map = withContext(Dispatchers.Default) {
+                        detectCompressionRegions(
+                            levels = levelCaptures,
+                            fromHz = options.fitFromHz,
+                            toHz = options.fitToHz,
+                            alignAtHz = options.referenceHz,
+                        )
+                    }
+                    sessionNoBoost = sessionNoBoost + map.regions
+                    sessionCompressionScores += map.score
+                }
             }
-            val notes = captureNotes(result.warnings, input, snapshot.selectedMic, session.capture.sourceName)
-            val preset = equalizerApoPreset(result.bands, result.preampDb)
-            val remembered = RememberedApo(
+            leftSpectrum?.let { pendingLeftSpectra += it }
+            rightSpectrum?.let { pendingRightSpectra += it }
+            val capturedCount = snapshot.positionsCaptured + 1
+            if (capturedCount < snapshot.positionCount) {
+                // Keep optional DSP bypass across the remaining seats.
+                restoreDsp = false
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        positionsCaptured = capturedCount,
+                        status = "Position $capturedCount of ${snapshot.positionCount} stored. Move the microphone and measure again.",
+                        notes = sourceNameNotes.distinct(),
+                    )
+                }
+                return
+            }
+            _state.update { it.copy(status = "Fitting the equaliser") }
+            val noBoost = sessionNoBoost
+            val compressionScore =
+                if (sessionCompressionScores.isEmpty()) {
+                    emptyList()
+                } else {
+                    maxCompressionScores(sessionCompressionScores)
+                }
+            val leftAvg = averageSpectra(pendingLeftSpectra)
+            val rightAvg =
+                if (pendingRightSpectra.isNotEmpty()) averageSpectra(pendingRightSpectra) else null
+            val sharedMeasured =
+                if (rightAvg != null) averageSpectra(listOf(leftAvg, rightAvg)) else leftAvg
+            val positionNote =
+                if (snapshot.positionCount > 1) {
+                    listOf("Averaged ${snapshot.positionCount} mic positions before the fit.")
+                } else {
+                    emptyList()
+                }
+            val stereoNote =
+                if (snapshot.stereoLr) {
+                    listOf(
+                        "Stereo APO uses Channel L/R blocks. Music Assistant Import APO/REW Preset and Apply to player use a shared equaliser from the L/R average.",
+                    )
+                } else {
+                    emptyList()
+                }
+            val session = LastMeasureSession(
+                leftMeasured = leftAvg,
+                rightMeasured = rightAvg,
+                sharedMeasured = sharedMeasured,
+                noBoost = noBoost,
+                compressionScore = compressionScore,
+                sampleRate = sessionSampleRate,
                 playerId = player.id,
-                exportedAtEpochMs = System.currentTimeMillis(),
-                target = options.target,
-                preampDb = result.preampDb,
-                apoText = preset,
-                bands = result.bands,
-                sampleRate = session.stimulus.sampleRate,
-                stopped = false,
-                raw = result.measured,
-                predicted = result.predicted,
-                immune = emptyList(),
-                achievable = null,
-                status = null,
+                playerName = player.name,
+                stereoLr = snapshot.stereoLr,
+                extraWarnings = (sourceNameNotes + positionNote + stereoNote).distinct(),
+                captureArtifacts = pendingCaptureArtifacts.values.map { artifact ->
+                    artifact.copy(
+                        impulseWindow = artifact.impulseWindow.copyOf(),
+                        recording = artifact.recording.copyOf(),
+                    )
+                },
             )
-            apoMemory.save(remembered)
-            measured = result
+            lastMeasureSession = session
+            val fitted = withContext(Dispatchers.Default) {
+                fitDeliverableFromSession(session, snapshot, micCalibration)
+            }
+            apoMemory.save(fitted.remembered)
+            measured = fitted.displayResult
+            clearPositionSession()
             _state.update {
                 it.copy(
                     busy = false,
                     status = "Measurement complete",
-                    result = result,
-                    notes = notes,
-                    preset = preset,
-                    presetName = apoFileName(player.name),
-                    refineLabel = presetLabel(remembered),
+                    result = fitted.displayResult,
+                    leftResult = fitted.leftFitted,
+                    rightResult = fitted.rightFitted,
+                    notes = fitted.displayResult.warnings,
+                    preset = fitted.preset,
+                    presetName = fitted.presetName,
+                    refineLabel = if (fitted.convolution != null) "" else presetLabel(fitted.remembered),
                     refineTarget = targetCurveName(options.target),
-                    refineStopped = false,
-                    refineBandCount = result.bands.size,
-                    immune = emptyList(),
+                    refineStopped = fitted.convolution != null,
+                    refineBandCount = fitted.displayResult.bands.size,
+                    immune = noBoost,
+                    compressionScore = compressionScore,
                     achievable = null,
                     refineStatus = "",
                     resultPlayerId = player.id,
+                    positionsCaptured = 0,
+                    convolutionWav = fitted.convolution?.wav,
+                    convolutionFileName = fitted.convolution?.fileName.orEmpty(),
+                    convolutionGainDb = fitted.convolution?.gainDb ?: 0.0,
+                    convolutionIrId = "",
+                    captureZip = fitted.captureZip,
+                    captureZipName = fitted.captureZipName,
+                    canRebuildExport = true,
                 )
             }
         } catch (e: CancellationException) {
@@ -1243,11 +1734,12 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (_: Exception) {
                 }
             }
-            server?.stop()
-            if (bypassed && dspSnapshot != null) {
+            activeServer?.stop()
+            if (restoreDsp && bypassed && dspSnapshot != null) {
                 try {
                     client.saveDsp(player.id, dspSnapshot)
                     bypassed = false
+                    multiPositionDspSnapshot = null
                 } catch (e: Exception) {
                     _state.update {
                         it.copy(error = "DSP is still bypassed. Re-enable it on the player. ${e.message.orEmpty()}".trim())
@@ -1257,6 +1749,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
             app.stopService(Intent(app, MeasurementService::class.java))
         }
         val fitted = measured
+        val wav = _state.value.convolutionWav
         if (
             fitted != null &&
             snapshot.autoApplyDsp &&
@@ -1265,7 +1758,19 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         ) {
             try {
                 _state.update { it.copy(status = app.getString(R.string.apply_dsp_status)) }
-                applyParametricEqToPlayer(player.id, fitted.bands, fitted.preampDb)
+                when (snapshot.deliverableMode) {
+                    DeliverableMode.ParametricEq ->
+                        applyParametricEqToPlayer(player.id, fitted.bands, fitted.preampDb)
+                    DeliverableMode.Convolution -> {
+                        require(wav != null) { "Convolution measure produced no IR file" }
+                        applyConvolutionToPlayer(
+                            playerId = player.id,
+                            playerName = player.name,
+                            wav = wav,
+                            gainDb = _state.value.convolutionGainDb,
+                        )
+                    }
+                }
                 _state.update {
                     it.copy(
                         status = app.getString(R.string.apply_dsp_done),
@@ -1291,6 +1796,22 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val current = client.dspConfig(playerId)
         client.saveDsp(playerId, dspWithParametricEq(current, bands, preampDb))
+    }
+
+    private suspend fun applyConvolutionToPlayer(
+        playerId: String,
+        playerName: String,
+        wav: ByteArray,
+        gainDb: Double,
+    ) {
+        val name = irFileName(playerName).removeSuffix(".wav")
+        val uploaded = client.uploadDspIr(
+            name = name,
+            dataBase64 = Base64.encodeToString(wav, Base64.NO_WRAP),
+        )
+        val current = client.dspConfig(playerId)
+        client.saveDsp(playerId, dspWithConvolution(current, uploaded.irId, gainDb))
+        _state.update { it.copy(convolutionIrId = uploaded.irId) }
     }
 
     private fun isPermissionDenied(error: Exception): Boolean {
@@ -1588,6 +2109,8 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         massUri: String = "",
         bands: List<PeqBand> = emptyList(),
         preampDb: Double = 0.0,
+        channel: SweepChannel = SweepChannel.Both,
+        peakDbfs: Double = -3.0,
         onStatus: (String) -> Unit,
     ): PlayedSweep {
         val app = getApplication<Application>()
@@ -1600,6 +2123,11 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
                     "Refine needs the phone HTTP sweep source so the app can equalise the stimulus",
                 )
             }
+            if (channel != SweepChannel.Both || peakDbfs != -3.0) {
+                throw IllegalStateException(
+                    "Stereo and multi-level sweeps need the phone HTTP sweep source",
+                )
+            }
             val sampleRate = preferredSampleRate(input)
             val f2 = min(20_000.0, sampleRate * 0.45)
             requireSendspinSampleRate(sampleRate)
@@ -1608,7 +2136,7 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         }
         val advertiseHost = _state.value.sweepHost.trim().ifEmpty { null }
         val prepared = withContext(Dispatchers.IO) {
-            prepareSweep(source, massUri, input, app, advertiseHost, bands, preampDb)
+            prepareSweep(source, massUri, input, app, advertiseHost, bands, preampDb, channel, peakDbfs)
         }
         var started = false
         val radio = holdRadio(app)
@@ -1677,14 +2205,21 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
         advertiseHost: String?,
         bands: List<PeqBand>,
         preampDb: Double,
+        channel: SweepChannel = SweepChannel.Both,
+        peakDbfs: Double = -3.0,
     ): PreparedSweep {
         if ((bands.isNotEmpty() || preampDb != 0.0) && source != SweepSource.PhoneHttp) {
             throw IllegalStateException(
                 "Refine needs the phone HTTP sweep source so the app can equalise the stimulus",
             )
         }
+        if ((channel != SweepChannel.Both || peakDbfs != -3.0) && source != SweepSource.PhoneHttp) {
+            throw IllegalStateException(
+                "Stereo and multi-level sweeps need the phone HTTP sweep source",
+            )
+        }
         val opened = sweepMediaToPlay(source.name, massUri) {
-            openPhoneSweep(input, app, advertiseHost, bands, preampDb)
+            openPhoneSweep(input, app, advertiseHost, bands, preampDb, channel, peakDbfs)
         }
         return when (opened) {
             is SweepPlay.MassFile -> PreparedSweep(
@@ -2213,10 +2748,26 @@ class MeasurementViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        val heldDsp = multiPositionDspSnapshot
+        val playerId = _state.value.selectedPlayerId
+        multiPositionDspSnapshot = null
+        pendingLeftSpectra.clear()
+        pendingRightSpectra.clear()
+        sessionNoBoost = emptyList()
+        sessionCompressionScores.clear()
+        pendingCaptureArtifacts.clear()
         runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         mic.requestStop()
         stopDiscovery()
         stopSendspinPresence()
+        if (heldDsp != null && playerId != null) {
+            // viewModelScope is cancelled here; best-effort restore before closing the client.
+            runBlocking {
+                withTimeoutOrNull(3_000) {
+                    runCatching { client.saveDsp(playerId, heldDsp) }
+                }
+            }
+        }
         client.close()
     }
 }
@@ -2323,12 +2874,14 @@ private fun openPhoneSweep(
     advertiseHost: String?,
     bands: List<PeqBand> = emptyList(),
     preampDb: Double = 0.0,
+    channel: SweepChannel = SweepChannel.Both,
+    peakDbfs: Double = -3.0,
 ): OpenPhoneSweep {
     val sampleRate = preferredSampleRate(input)
     val f2 = min(20_000.0, sampleRate * 0.45)
     val generated = SweepStimulus.generate(sampleRate = sampleRate, f2 = f2)
     val played = generated.withEqualiser(bands, preampDb)
-    val flac = stereoFlac(played.sweep, played.sampleRate)
+    val flac = stereoFlac(played.sweep, played.sampleRate, peakDbfs = peakDbfs, channel = channel)
     val endpoint = sweepEndpoint(app, advertiseHost)
     val path = "/sweep/${java.util.UUID.randomUUID()}.flac"
     val server = SweepHttpServer(
@@ -2365,6 +2918,226 @@ private fun analysisOptions(snapshot: RoomEqUiState): AnalysisOptions {
         target = snapshot.target.curve,
         maxBands = snapshot.maxBands,
         maxBoostDb = snapshot.maxBoostDb.toDouble(),
+        bassBoostTaperEnabled = snapshot.bassBoostTaper,
+        bassBoostTaperFloorHz = snapshot.bassBoostTaperFloorHz.toDouble(),
+    )
+}
+
+/** Spectra retained after measure or import for Rebuild export. */
+private data class LastMeasureSession(
+    val leftMeasured: List<SpectrumPoint>,
+    val rightMeasured: List<SpectrumPoint>?,
+    val sharedMeasured: List<SpectrumPoint>,
+    val noBoost: List<EqImmuneRegion>,
+    val compressionScore: List<SpectrumPoint>,
+    val sampleRate: Int,
+    val playerId: String,
+    val playerName: String,
+    val stereoLr: Boolean,
+    val extraWarnings: List<String>,
+    val captureArtifacts: List<CaptureChannelArtifact>,
+)
+
+private data class FittedDeliverable(
+    val displayResult: AnalysisResult,
+    val leftFitted: AnalysisResult?,
+    val rightFitted: AnalysisResult?,
+    val convolution: ConvolutionExport?,
+    val preset: String,
+    val presetName: String,
+    val remembered: RememberedApo,
+    val captureZip: ByteArray?,
+    val captureZipName: String,
+)
+
+private fun fitDeliverableFromSession(
+    session: LastMeasureSession,
+    snapshot: RoomEqUiState,
+    micCalibration: MicCalibration?,
+): FittedDeliverable {
+    val options = analysisOptions(snapshot)
+    val noBoost = session.noBoost
+    val result = analyseSpectrum(
+        measured = session.sharedMeasured,
+        sampleRate = session.sampleRate,
+        options = options,
+        noBoost = noBoost,
+        extraWarnings = session.extraWarnings,
+        calibrationCurve = micCalibration?.curveAt(session.sharedMeasured.map { it.hz }).orEmpty(),
+    )
+    val leftFitted = if (session.stereoLr) {
+        analyseSpectrum(
+            measured = session.leftMeasured,
+            sampleRate = session.sampleRate,
+            options = options,
+            noBoost = noBoost,
+            calibrationCurve = micCalibration?.curveAt(session.leftMeasured.map { it.hz }).orEmpty(),
+        )
+    } else {
+        null
+    }
+    val rightFitted = if (session.stereoLr && session.rightMeasured != null) {
+        analyseSpectrum(
+            measured = session.rightMeasured,
+            sampleRate = session.sampleRate,
+            options = options,
+            noBoost = noBoost,
+            calibrationCurve = micCalibration?.curveAt(session.rightMeasured.map { it.hz }).orEmpty(),
+        )
+    } else {
+        null
+    }
+    val convolution = if (snapshot.deliverableMode == DeliverableMode.Convolution) {
+        buildConvolutionExport(
+            leftMeasured = session.leftMeasured,
+            rightMeasured = session.rightMeasured,
+            stereo = session.stereoLr,
+            sampleRate = session.sampleRate,
+            options = options,
+            noBoost = noBoost,
+            playerName = session.playerName,
+        )
+    } else {
+        null
+    }
+    val displayResult = if (convolution != null) {
+        result.copy(
+            bands = emptyList(),
+            preampDb = 0.0,
+            predicted = session.sharedMeasured.mapIndexed { index, point ->
+                SpectrumPoint(point.hz, point.db + convolution.filterMagnitude[index].db)
+            },
+            warnings = result.warnings + convolution.notes,
+        )
+    } else {
+        result
+    }
+    // Rebuild a zip whenever artefacts exist (live full-capture or an imported zip).
+    val wantZip = session.captureArtifacts.isNotEmpty()
+    val captureBundle = if (wantZip) {
+        val targetCurve = session.sharedMeasured.map {
+            SpectrumPoint(it.hz, options.target.dbAt(it.hz))
+        }
+        buildCaptureZip(
+            CaptureBundleInput(
+                sampleRate = session.sampleRate,
+                playerName = session.playerName,
+                deliverable = snapshot.deliverableMode.name,
+                targetName = targetCurveName(options.target),
+                maxBoostDb = options.maxBoostDb,
+                fitFromHz = options.fitFromHz,
+                fitToHz = options.fitToHz,
+                notes = displayResult.warnings,
+                measuredSpectrum = session.sharedMeasured,
+                targetSpectrum = targetCurve,
+                predictedSpectrum = displayResult.predicted,
+                correctionMagnitude = convolution?.filterMagnitude.orEmpty(),
+                channels = session.captureArtifacts,
+                correctionWav = convolution?.wav,
+                correctionFileName = convolution?.fileName.orEmpty(),
+            ),
+        )
+    } else {
+        null
+    }
+    val preset = when {
+        convolution != null -> ""
+        leftFitted != null && rightFitted != null -> equalizerApoPresetStereo(
+            leftFitted.bands,
+            leftFitted.preampDb,
+            rightFitted.bands,
+            rightFitted.preampDb,
+        )
+        else -> equalizerApoPreset(result.bands, result.preampDb)
+    }
+    val remembered = RememberedApo(
+        playerId = session.playerId,
+        exportedAtEpochMs = System.currentTimeMillis(),
+        target = options.target,
+        preampDb = displayResult.preampDb,
+        apoText = preset,
+        bands = displayResult.bands,
+        sampleRate = session.sampleRate,
+        stopped = convolution != null,
+        raw = displayResult.measured,
+        predicted = displayResult.predicted,
+        immune = noBoost,
+        achievable = null,
+        status = if (convolution != null) RefineStatus.Accepted else null,
+    )
+    return FittedDeliverable(
+        displayResult = displayResult,
+        leftFitted = leftFitted,
+        rightFitted = rightFitted,
+        convolution = convolution,
+        preset = preset,
+        presetName = if (convolution != null) "" else apoFileName(session.playerName),
+        remembered = remembered,
+        captureZip = captureBundle,
+        captureZipName = if (captureBundle != null) captureZipFileName(session.playerName) else "",
+    )
+}
+
+private data class ConvolutionExport(
+    val wav: ByteArray,
+    val fileName: String,
+    val gainDb: Double,
+    val filterMagnitude: List<SpectrumPoint>,
+    val notes: List<String>,
+)
+
+private fun buildConvolutionExport(
+    leftMeasured: List<SpectrumPoint>,
+    rightMeasured: List<SpectrumPoint>?,
+    stereo: Boolean,
+    sampleRate: Int,
+    options: AnalysisOptions,
+    noBoost: List<EqImmuneRegion>,
+    playerName: String,
+): ConvolutionExport {
+    val fileName = irFileName(playerName)
+    if (stereo && rightMeasured != null) {
+        val fir = designStereoCorrectionFir(
+            leftMeasured = leftMeasured,
+            rightMeasured = rightMeasured,
+            sampleRate = sampleRate,
+            options = options,
+            noBoost = noBoost,
+        )
+        val wav = impulseWav(
+            left = fir.left.taps,
+            sampleRate = sampleRate,
+            right = fir.right.taps,
+            channels = 2,
+        )
+        val filterMagnitude = fir.left.magnitude.mapIndexed { index, point ->
+            SpectrumPoint(point.hz, 0.5 * (point.db + fir.right.magnitude[index].db))
+        }
+        return ConvolutionExport(
+            wav = wav,
+            fileName = fileName,
+            gainDb = fir.gainDb,
+            filterMagnitude = filterMagnitude,
+            notes = listOf(
+                "Convolution IR: stereo minimum-phase FIR at $sampleRate Hz (${fir.left.taps.size} taps). Music Assistant resamples it to the stream.",
+            ),
+        )
+    }
+    val fir = designCorrectionFir(
+        measured = leftMeasured,
+        sampleRate = sampleRate,
+        options = options,
+        noBoost = noBoost,
+    )
+    val wav = impulseWav(left = fir.taps, sampleRate = sampleRate, channels = 1)
+    return ConvolutionExport(
+        wav = wav,
+        fileName = fileName,
+        gainDb = fir.gainDb,
+        filterMagnitude = fir.magnitude,
+        notes = listOf(
+            "Convolution IR: mono minimum-phase FIR at $sampleRate Hz (${fir.taps.size} taps). Music Assistant resamples it to the stream.",
+        ),
     )
 }
 
@@ -2372,6 +3145,10 @@ private val boostCeilings = floatArrayOf(3f, 6f, 9f, 12f)
 
 private fun nearestBoostCeiling(value: Float): Float {
     return boostCeilings.minBy { kotlin.math.abs(it - value) }
+}
+
+private fun nearestTaperFloor(value: Float): Float {
+    return BASS_BOOST_TAPER_FLOOR_HZ.minBy { kotlin.math.abs(it - value) }.toFloat()
 }
 
 private fun micPreferenceKey(productName: String): String {
@@ -2435,6 +3212,12 @@ private fun sendspinDeviceInfo(app: Application): SendspinDeviceInfo {
 
 private const val SENDSPIN_AUTO_PAIR_PREF = "sendspin_auto_pair"
 private const val AUTO_APPLY_DSP_PREF = "auto_apply_dsp"
+private const val STEREO_LR_PREF = "stereo_lr"
+private const val POSITION_COUNT_PREF = "position_count"
+private const val MULTI_LEVEL_PREF = "multi_level"
+private const val FULL_CAPTURE_PREF = "full_capture_export"
+private const val BASS_TAPER_PREF = "bass_boost_taper"
+private const val BASS_TAPER_FLOOR_PREF = "bass_boost_taper_floor_hz"
 
 private fun connectErrorMessage(error: Exception): String {
     val raw = error.message.orEmpty()

@@ -1,0 +1,1 @@
+Convolution impulse responses for Music Assistant, plus stereo, multi-position, and multi-level measure. Rebuild EQ from one capture or an imported zip. Optional bass-boost taper. Measure screen split into Capture and Output.

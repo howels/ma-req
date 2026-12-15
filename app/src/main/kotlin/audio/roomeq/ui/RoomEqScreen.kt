@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +35,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Surface
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -76,13 +81,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import audio.roomeq.BuildConfig
 import audio.roomeq.MeasurementViewModel
 import audio.roomeq.R
+import audio.roomeq.DeliverableMode
 import audio.roomeq.RoomEqUiState
 import audio.roomeq.SweepSource
 import audio.roomeq.export.shareApoPreset
+import audio.roomeq.export.shareCaptureZip
+import audio.roomeq.export.shareImpulseWav
 import audio.roomeq.measure.CalibrationMic
 import audio.roomeq.measure.hasFactoryLookup
+import audio.roomeq.measure.BASS_BOOST_TAPER_FLOOR_HZ
 import audio.roomeq.measure.EqTarget
 import audio.roomeq.measure.Deviation
+import audio.roomeq.measure.EqImmuneKind
 import audio.roomeq.measure.EqImmuneRegion
 import audio.roomeq.sendspin.SendspinStatus
 import java.nio.charset.StandardCharsets
@@ -155,6 +165,42 @@ fun RoomEqScreen(
             vm.showError(e.message ?: "Could not save the APO preset")
         }
     }
+    val saveIr = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val wav = vm.state.value.convolutionWav ?: return@rememberLauncherForActivityResult
+        try {
+            val stream = context.contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Could not open the file")
+            stream.use { it.write(wav) }
+        } catch (e: Exception) {
+            vm.showError(e.message ?: "Could not save the impulse response")
+        }
+    }
+    val saveCapture = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val zip = vm.state.value.captureZip ?: return@rememberLauncherForActivityResult
+        try {
+            val stream = context.contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Could not open the file")
+            stream.use { it.write(zip) }
+        } catch (e: Exception) {
+            vm.showError(e.message ?: "Could not save the capture zip")
+        }
+    }
+    val pickCapture = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Could not open the capture zip")
+            val bytes = stream.use { it.readBytes() }
+            if (bytes.size > 80 * 1024 * 1024) {
+                throw IllegalStateException("Capture zip is too large")
+            }
+            vm.importCaptureZip(bytes)
+        } catch (e: Exception) {
+            vm.showError(e.message ?: "Could not import the capture zip")
+        }
+    }
     val saveCalibration = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val text = vm.calibrationExportText()
@@ -177,13 +223,23 @@ fun RoomEqScreen(
                 NavigationBarItem(
                     selected = tab == AppTab.Measure.ordinal,
                     onClick = { tab = AppTab.Measure.ordinal },
-                    icon = { Text("EQ") },
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_measure),
+                            contentDescription = stringResource(R.string.tab_measure),
+                        )
+                    },
                     label = { Text(stringResource(R.string.tab_measure)) },
                 )
                 NavigationBarItem(
                     selected = tab == AppTab.Setup.ordinal,
                     onClick = { tab = AppTab.Setup.ordinal },
-                    icon = { Text("···") },
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_setup),
+                            contentDescription = stringResource(R.string.tab_setup),
+                        )
+                    },
                     label = { Text(stringResource(R.string.tab_setup)) },
                 )
             }
@@ -206,15 +262,58 @@ fun RoomEqScreen(
                     AppTab.Measure.ordinal -> MeasureTab(
                         state = state,
                         vm = vm,
-                        onOpenSetup = { tab = AppTab.Setup.ordinal },
-                        onSavePreset = { savePreset.launch(state.presetName) },
-                        onSharePreset = {
-                            try {
-                                shareApoPreset(context, state.presetName, state.preset)
-                            } catch (e: Exception) {
-                                vm.showError(e.message ?: "Could not share the APO preset")
+                        onOpenSetup = {
+                            if (!state.connected || state.editingConnection) {
+                                vm.editConnection()
+                            }
+                            tab = AppTab.Setup.ordinal
+                        },
+                        onConnect = vm::connect,
+                        onSavePreset = {
+                            when (state.deliverableMode) {
+                                DeliverableMode.ParametricEq -> savePreset.launch(state.presetName)
+                                DeliverableMode.Convolution ->
+                                    saveIr.launch(state.convolutionFileName.ifBlank { "music_assistant_ir.wav" })
                             }
                         },
+                        onSharePreset = {
+                            try {
+                                when (state.deliverableMode) {
+                                    DeliverableMode.ParametricEq ->
+                                        shareApoPreset(context, state.presetName, state.preset)
+                                    DeliverableMode.Convolution -> {
+                                        val wav = state.convolutionWav
+                                            ?: throw IllegalStateException("No impulse response to share")
+                                        shareImpulseWav(
+                                            context,
+                                            state.convolutionFileName.ifBlank { "music_assistant_ir.wav" },
+                                            wav,
+                                        )
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                vm.showError(e.message ?: "Could not share the export")
+                            }
+                        },
+                        onSaveCapture = {
+                            saveCapture.launch(
+                                state.captureZipName.ifBlank { "roomeq_capture.zip" },
+                            )
+                        },
+                        onShareCapture = {
+                            try {
+                                val zip = state.captureZip
+                                    ?: throw IllegalStateException("No capture bundle to share")
+                                shareCaptureZip(
+                                    context,
+                                    state.captureZipName.ifBlank { "roomeq_capture.zip" },
+                                    zip,
+                                )
+                            } catch (e: Exception) {
+                                vm.showError(e.message ?: "Could not share the capture zip")
+                            }
+                        },
+                        onImportCapture = { pickCapture.launch("application/zip") },
                     )
                     else -> SetupTab(
                         state = state,
@@ -243,21 +342,29 @@ private fun MeasureTab(
     state: RoomEqUiState,
     vm: MeasurementViewModel,
     onOpenSetup: () -> Unit,
+    onConnect: () -> Unit,
     onSavePreset: () -> Unit,
     onSharePreset: () -> Unit,
+    onSaveCapture: () -> Unit,
+    onShareCapture: () -> Unit,
+    onImportCapture: () -> Unit,
 ) {
     Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
     Text(
-        "Measure the room, then export an APO preset for Music Assistant.",
+        stringResource(R.string.measure_intro),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 
     FeatureSection(stringResource(R.string.section_setup_summary)) {
-        SetupSummary(state = state, onOpenSetup = onOpenSetup)
+        SetupSummary(
+            state = state,
+            onOpenSetup = onOpenSetup,
+            onConnect = onConnect,
+        )
     }
 
-    FeatureSection(stringResource(R.string.section_measurement)) {
+    FeatureSection(stringResource(R.string.section_capture)) {
         if (state.connected && state.selectedPlayerId != null) {
             val player = state.players.firstOrNull { it.id == state.selectedPlayerId }
             Text(player?.name ?: stringResource(R.string.summary_player_missing))
@@ -270,12 +377,6 @@ private fun MeasureTab(
             )
         }
         ToggleRow(
-            "Temporarily disable Music Assistant DSP (optional)",
-            state.bypassDsp,
-            !state.busy,
-            vm::setBypass,
-        )
-        ToggleRow(
             stringResource(R.string.auto_apply_dsp),
             state.autoApplyDsp,
             !state.busy && state.canApplyDsp,
@@ -286,8 +387,46 @@ private fun MeasureTab(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        TargetSelector(state.target, !state.busy, vm::setTarget)
-        FitLimits(state = state, enabled = !state.busy, vm = vm)
+        ToggleRow(
+            stringResource(R.string.bypass_dsp),
+            state.bypassDsp,
+            !state.busy,
+            vm::setBypass,
+        )
+        AdvancedMeasureOptions(state = state, enabled = !state.busy, vm = vm)
+        ToggleRow(
+            stringResource(R.string.full_capture_export),
+            state.fullCaptureExport,
+            !state.busy,
+            vm::setFullCaptureExport,
+        )
+        Text(
+            stringResource(R.string.full_capture_export_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SecondaryOutlineButton(
+            onClick = onImportCapture,
+            enabled = !state.busy,
+        ) {
+            Text(stringResource(R.string.import_capture))
+        }
+        if (state.captureZip != null) {
+            Text(
+                stringResource(
+                    R.string.capture_ready,
+                    state.captureZipName.ifBlank { "roomeq_capture.zip" },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SecondaryOutlineButton(onClick = onSaveCapture, enabled = !state.busy) {
+                Text(stringResource(R.string.export_capture))
+            }
+            SecondaryOutlineButton(onClick = onShareCapture, enabled = !state.busy) {
+                Text(stringResource(R.string.share_capture))
+            }
+        }
         val ready = state.connected && state.selectedPlayerId != null &&
             state.selectedInputId != null && state.selectedMic != null
         PrimaryButton(
@@ -315,11 +454,11 @@ private fun MeasureTab(
         }
     }
 
-    val result = state.result
-    if (result != null) {
-        FeatureSection(stringResource(R.string.section_response)) {
+    FeatureSection(stringResource(R.string.section_output)) {
+        val result = state.result
+        if (result != null) {
             Text(
-                "Desired is the ${state.target.title} target. Actual is the calibrated measurement. Mic cal is the error subtracted from the raw microphone. Shading is the gap between desired and actual.",
+                "Desired is the ${state.target.title} target. Actual is the calibrated measurement. Mic cal is the error subtracted from the raw microphone. Shading is the gap between desired and actual. Multi-level measure adds a compression Δ overlay and boost-blocked bands.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -336,8 +475,16 @@ private fun MeasureTab(
                 predicted = result.predicted,
                 review = state.review,
                 immune = state.immune,
+                compressionScore = state.compressionScore,
                 micCalibration = result.calibrationCurve,
             )
+            if (state.compressionScore.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.compression_map_help),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             ImmuneNulls(state.immune)
             Text(
                 "Delay ${String.format(Locale.US, "%.2f", result.acousticDelaySeconds)} s. Impulse contrast ${String.format(Locale.US, "%.0f", result.impulseContrastDb)} dB. Preamp ${String.format(Locale.US, "%.2f", result.preampDb)} dB.",
@@ -347,14 +494,29 @@ private fun MeasureTab(
             state.notes.forEach { note ->
                 Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
+            if (state.leftResult != null && state.rightResult != null) {
+                Text(
+                    stringResource(R.string.stereo_result_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        PresetAndRefineSection(
+        DeliverableSelector(state.deliverableMode, !state.busy, vm::setDeliverableMode)
+        TargetSelector(state.target, !state.busy, vm::setTarget)
+        BassBoostTaperControls(state = state, enabled = !state.busy, vm = vm)
+        FitLimits(state = state, enabled = !state.busy, vm = vm)
+        OutputExportActions(
             state = state,
             vm = vm,
-            showNulls = false,
+            showNulls = state.result == null && state.refineLabel.isNotEmpty(),
             onSavePreset = onSavePreset,
             onSharePreset = onSharePreset,
+            exportOnlyIfPreset = state.result == null && state.refineLabel.isNotEmpty(),
         )
+    }
+
+    if (state.result != null) {
         FeatureSection(stringResource(R.string.section_review)) {
             SecondaryOutlineButton(
                 onClick = vm::review,
@@ -375,15 +537,6 @@ private fun MeasureTab(
                 Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
-    } else if (state.refineLabel.isNotEmpty()) {
-        PresetAndRefineSection(
-            state = state,
-            vm = vm,
-            showNulls = true,
-            onSavePreset = onSavePreset,
-            onSharePreset = onSharePreset,
-            exportOnlyIfPreset = true,
-        )
     }
 }
 
@@ -426,23 +579,64 @@ private fun ImmuneNulls(regions: List<EqImmuneRegion>) {
     if (regions.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         regions.forEach { region ->
+            val label = when (region.kind) {
+                EqImmuneKind.Compression -> stringResource(
+                    R.string.compression_chip,
+                    hzLabel(region.fromHz),
+                    hzLabel(region.toHz),
+                    String.format(Locale.US, "%.1f", region.predictedImprovementDb),
+                )
+                EqImmuneKind.FixedNull -> stringResource(
+                    R.string.fixed_null_chip,
+                    hzLabel(region.fromHz),
+                    hzLabel(region.toHz),
+                )
+                EqImmuneKind.RefineNull -> stringResource(
+                    R.string.refine_null_chip,
+                    hzLabel(region.fromHz),
+                    hzLabel(region.toHz),
+                )
+            }
+            val container = when (region.kind) {
+                EqImmuneKind.Compression -> MaterialTheme.colorScheme.secondaryContainer
+                EqImmuneKind.FixedNull -> MaterialTheme.colorScheme.tertiaryContainer
+                EqImmuneKind.RefineNull -> MaterialTheme.colorScheme.primaryContainer
+            }
+            val onContainer = when (region.kind) {
+                EqImmuneKind.Compression -> MaterialTheme.colorScheme.onSecondaryContainer
+                EqImmuneKind.FixedNull -> MaterialTheme.colorScheme.onTertiaryContainer
+                EqImmuneKind.RefineNull -> MaterialTheme.colorScheme.onPrimaryContainer
+            }
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = container,
             ) {
                 Text(
-                    stringResource(R.string.refine_null_chip, hzLabel(region.fromHz), hzLabel(region.toHz)),
+                    label,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = onContainer,
                 )
             }
         }
     }
 }
 
+/** Host, port, and either a token or username+password are filled. */
+private fun connectionCredentialsReady(state: RoomEqUiState): Boolean {
+    if (state.host.trim().isEmpty()) return false
+    val port = state.port.trim().toIntOrNull() ?: return false
+    if (port !in 1..65_535) return false
+    if (state.token.trim().isNotEmpty()) return true
+    return state.username.trim().isNotEmpty() && state.password.isNotEmpty()
+}
+
 @Composable
-private fun SetupSummary(state: RoomEqUiState, onOpenSetup: () -> Unit) {
+private fun SetupSummary(
+    state: RoomEqUiState,
+    onOpenSetup: () -> Unit,
+    onConnect: () -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val server = when {
             state.connected -> state.host.substringAfter("://") + ":" + state.port
@@ -471,7 +665,14 @@ private fun SetupSummary(state: RoomEqUiState, onOpenSetup: () -> Unit) {
             SummaryLine(stringResource(R.string.label_sendspin), sendspin)
         }
         if (!state.connected) {
-            PrimaryButton(onClick = onOpenSetup) { Text(stringResource(R.string.connect)) }
+            PrimaryButton(
+                onClick = {
+                    if (connectionCredentialsReady(state)) onConnect() else onOpenSetup()
+                },
+                enabled = !state.busy,
+            ) {
+                Text(stringResource(R.string.connect))
+            }
         } else {
             TextButton(onClick = onOpenSetup) { Text(stringResource(R.string.open_setup)) }
         }
@@ -532,7 +733,7 @@ private fun SetupTab(
             )
         }
         TextButton(onClick = vm::editConnection, enabled = !state.busy) {
-            Text(stringResource(R.string.change_server))
+            Text(stringResource(R.string.edit_connection))
         }
     } else {
         Text(
@@ -1295,7 +1496,44 @@ private fun SecondaryOutlineButton(
 }
 
 @Composable
-private fun PresetAndRefineSection(
+private fun DeliverableSelector(
+    selected: DeliverableMode,
+    enabled: Boolean,
+    onSelect: (DeliverableMode) -> Unit,
+) {
+    Text(
+        stringResource(R.string.deliverable_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    DeliverableMode.entries.forEach { mode ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectable(
+                    selected = mode == selected,
+                    enabled = enabled,
+                    role = Role.RadioButton,
+                    onClick = { onSelect(mode) },
+                )
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = mode == selected, onClick = null, enabled = enabled)
+            Column(modifier = Modifier.padding(start = 8.dp)) {
+                Text(mode.title)
+                Text(
+                    mode.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.OutputExportActions(
     state: RoomEqUiState,
     vm: MeasurementViewModel,
     showNulls: Boolean,
@@ -1304,54 +1542,86 @@ private fun PresetAndRefineSection(
     exportOnlyIfPreset: Boolean = false,
 ) {
     val result = state.result
-    val showExport = !exportOnlyIfPreset || state.preset.isNotEmpty()
-    FeatureSection(stringResource(R.string.section_preset)) {
-        if (showExport) {
-            Text(stringResource(R.string.export_help))
-            if (result != null && result.bands.isEmpty()) {
-                Text(stringResource(R.string.export_empty), color = MaterialTheme.colorScheme.error)
-            }
-            result?.bands?.forEach { band ->
-                Text(
-                    "${String.format(Locale.US, "%.1f", band.frequencyHz)} Hz    ${String.format(Locale.US, "%+.2f", band.gainDb)} dB    Q ${String.format(Locale.US, "%.3f", band.q)}",
-                )
-            }
-            if (state.preset.isNotEmpty()) {
-                SelectionContainer {
-                    Text(state.preset, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            PrimaryButton(onClick = onSavePreset, enabled = state.preset.isNotEmpty()) {
-                Text(stringResource(R.string.export_apo))
-            }
-            SecondaryOutlineButton(onClick = onSharePreset, enabled = state.preset.isNotEmpty()) {
-                Text(stringResource(R.string.share_apo))
-            }
-            val canApply = state.canApplyDsp &&
-                state.connected &&
-                state.selectedPlayerId != null &&
-                state.result != null &&
-                state.resultPlayerId != "demo" &&
-                state.preset.isNotEmpty()
-            SecondaryOutlineButton(
-                onClick = vm::applyPresetToPlayer,
-                enabled = !state.busy && canApply,
-            ) {
-                Text(stringResource(R.string.apply_dsp))
-            }
+    val convolution = state.deliverableMode == DeliverableMode.Convolution
+    val hasExport = if (convolution) state.convolutionWav != null else state.preset.isNotEmpty()
+    val showActions = state.canRebuildExport || hasExport || result != null || state.refineLabel.isNotEmpty()
+    if (!showActions) return
+    if (exportOnlyIfPreset && !hasExport && !state.canRebuildExport) return
+
+    Text(
+        stringResource(if (convolution) R.string.export_ir_help else R.string.export_help),
+    )
+    if (!convolution) {
+        if (result != null && result.bands.isEmpty() && state.preset.isNotEmpty()) {
+            Text(stringResource(R.string.export_empty), color = MaterialTheme.colorScheme.error)
+        }
+        result?.bands?.forEach { band ->
             Text(
-                stringResource(R.string.apply_dsp_help),
+                "${String.format(Locale.US, "%.1f", band.frequencyHz)} Hz    ${String.format(Locale.US, "%+.2f", band.gainDb)} dB    Q ${String.format(Locale.US, "%.3f", band.q)}",
+            )
+        }
+        if (state.preset.isNotEmpty()) {
+            SelectionContainer {
+                Text(state.preset, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    } else if (state.convolutionWav != null) {
+        Text(
+            stringResource(
+                R.string.ir_ready,
+                state.convolutionFileName,
+                String.format(Locale.US, "%.1f", state.convolutionGainDb),
+            ),
+        )
+    }
+    // Generate only when a retained/imported capture can rebuild. Demo graphs
+    // keep the band list for screenshots without dead export chrome.
+    if (state.canRebuildExport) {
+        Text(
+            stringResource(R.string.generate_room_eq_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SecondaryOutlineButton(
+            onClick = vm::rebuildExport,
+            enabled = !state.busy,
+        ) {
+            Text(stringResource(R.string.generate_room_eq))
+        }
+    }
+    if (state.canRebuildExport || hasExport) {
+        PrimaryButton(onClick = onSavePreset, enabled = hasExport) {
+            Text(stringResource(if (convolution) R.string.export_ir else R.string.export_apo))
+        }
+        SecondaryOutlineButton(onClick = onSharePreset, enabled = hasExport) {
+            Text(stringResource(if (convolution) R.string.share_ir else R.string.share_apo))
+        }
+        val canApply = state.canApplyDsp &&
+            state.connected &&
+            state.selectedPlayerId != null &&
+            state.result != null &&
+            state.resultPlayerId != "demo" &&
+            hasExport
+        SecondaryOutlineButton(
+            onClick = vm::applyPresetToPlayer,
+            enabled = !state.busy && canApply,
+        ) {
+            Text(stringResource(R.string.apply_dsp))
+        }
+        Text(
+            stringResource(if (convolution) R.string.apply_ir_help else R.string.apply_dsp_help),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (state.applyDspStatus.isNotEmpty()) {
+            Text(
+                state.applyDspStatus,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (state.applyDspStatus.isNotEmpty()) {
-                Text(
-                    state.applyDspStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
+    }
+    if (!convolution) {
         RefinePanel(state = state, vm = vm, showNulls = showNulls)
     }
 }
@@ -1429,6 +1699,112 @@ private fun TargetSelector(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BassBoostTaperControls(
+    state: RoomEqUiState,
+    enabled: Boolean,
+    vm: MeasurementViewModel,
+) {
+    ToggleRow(
+        stringResource(R.string.bass_boost_taper),
+        state.bassBoostTaper,
+        enabled,
+        vm::setBassBoostTaper,
+    )
+    Text(
+        stringResource(R.string.bass_boost_taper_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (!state.bassBoostTaper) return
+    Text(stringResource(R.string.bass_boost_taper_floor, state.bassBoostTaperFloorHz.toInt().toString()))
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        BASS_BOOST_TAPER_FLOOR_HZ.forEach { hz ->
+            val selected = state.bassBoostTaperFloorHz.toInt() == hz.toInt()
+            FilterChip(
+                selected = selected,
+                onClick = { vm.setBassBoostTaperFloorHz(hz.toFloat()) },
+                enabled = enabled,
+                label = { Text("${hz.toInt()} Hz") },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdvancedMeasureOptions(
+    state: RoomEqUiState,
+    enabled: Boolean,
+    vm: MeasurementViewModel,
+) {
+    val phoneHttp = state.sweepSource == SweepSource.PhoneHttp
+    Text(stringResource(R.string.advanced_measure), style = MaterialTheme.typography.titleSmall)
+    Text(
+        stringResource(R.string.advanced_measure_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    ToggleRow(
+        stringResource(R.string.stereo_lr),
+        state.stereoLr,
+        enabled && phoneHttp,
+        vm::setStereoLr,
+    )
+    ToggleRow(
+        stringResource(R.string.multi_level),
+        state.multiLevel,
+        enabled && phoneHttp,
+        vm::setMultiLevel,
+    )
+    Text(stringResource(R.string.position_count, state.positionCount))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf(1, 2, 3).forEach { count ->
+            Row(
+                modifier = Modifier.selectable(
+                    selected = state.positionCount == count,
+                    enabled = enabled && phoneHttp,
+                    role = Role.RadioButton,
+                    onClick = { vm.setPositionCount(count) },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = state.positionCount == count,
+                    onClick = null,
+                    enabled = enabled && phoneHttp,
+                )
+                Text("$count")
+            }
+        }
+    }
+    if (state.positionsCaptured > 0) {
+        Text(
+            stringResource(
+                R.string.positions_captured,
+                state.positionsCaptured,
+                state.positionCount,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(
+            onClick = vm::clearMultiPosition,
+            enabled = enabled,
+        ) {
+            Text(stringResource(R.string.clear_positions))
         }
     }
 }

@@ -53,6 +53,14 @@ data class PlayerSummary(
     val state: String,
 )
 
+/** One entry from `config/dsp_irs/list` / upload. */
+data class DspIrSummary(
+    val irId: String,
+    val name: String,
+    val sampleRate: Int,
+    val channels: Int,
+)
+
 /** WebSocket client for the Music Assistant command API on port 8095. */
 class MusicAssistantClient {
     private val http = OkHttpClient.Builder()
@@ -330,6 +338,45 @@ class MusicAssistantClient {
             "config/players/dsp/save",
             JSONObject().put("player_id", playerId).put("config", config),
         )
+    }
+
+    /** Metadata for one impulse response in the server-wide DSP IR library. */
+    suspend fun listDspIrs(): List<DspIrSummary> {
+        val result = command("config/dsp_irs/list").opt("result")
+        val array = result as? JSONArray ?: return emptyList()
+        return List(array.length()) { index ->
+            val item = array.getJSONObject(index)
+            DspIrSummary(
+                irId = item.getString("ir_id"),
+                name = item.optString("name"),
+                sampleRate = item.optInt("sample_rate"),
+                channels = item.optInt("channels"),
+            )
+        }
+    }
+
+    /**
+     * Upload a WAV/FLAC impulse response. [dataBase64] is the raw file bytes.
+     * Returns the stored metadata, including [DspIrSummary.irId] for DSP save.
+     */
+    suspend fun uploadDspIr(name: String, dataBase64: String): DspIrSummary {
+        val result = command(
+            "config/dsp_irs/upload",
+            JSONObject().put("name", name).put("data", dataBase64),
+        ).opt("result")
+        if (result !is JSONObject) {
+            throw MusicAssistantException("Impulse response upload returned no metadata")
+        }
+        return DspIrSummary(
+            irId = result.getString("ir_id"),
+            name = result.optString("name", name),
+            sampleRate = result.optInt("sample_rate"),
+            channels = result.optInt("channels"),
+        )
+    }
+
+    suspend fun removeDspIr(irId: String) {
+        command("config/dsp_irs/remove", JSONObject().put("ir_id", irId))
     }
 
     /**

@@ -3,6 +3,7 @@ package audio.roomeq.export
 
 import android.content.SharedPreferences
 import audio.roomeq.measure.Deviation
+import audio.roomeq.measure.EqImmuneKind
 import audio.roomeq.measure.EqImmuneRegion
 import audio.roomeq.measure.PeqBand
 import audio.roomeq.measure.RefineStatus
@@ -108,16 +109,19 @@ private fun encodeRegion(region: EqImmuneRegion): JSONObject = JSONObject()
     .put("toHz", region.toHz)
     .put("predictedImprovementDb", region.predictedImprovementDb)
     .put("observedImprovementDb", region.observedImprovementDb)
+    .put("kind", region.kind.name)
 
 private fun decodeRegions(array: JSONArray?): List<EqImmuneRegion> {
     if (array == null) return emptyList()
     return List(array.length()) { index ->
         val region = array.getJSONObject(index)
+        val kindName = region.optString("kind", EqImmuneKind.RefineNull.name)
         EqImmuneRegion(
             fromHz = region.getDouble("fromHz"),
             toHz = region.getDouble("toHz"),
             predictedImprovementDb = region.optDouble("predictedImprovementDb", 0.0),
             observedImprovementDb = region.optDouble("observedImprovementDb", 0.0),
+            kind = runCatching { EqImmuneKind.valueOf(kindName) }.getOrDefault(EqImmuneKind.RefineNull),
         )
     }
 }

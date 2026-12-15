@@ -4,6 +4,7 @@ package audio.roomeq.measure
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.log2
+import kotlin.math.pow
 
 data class SpectrumPoint(val hz: Double, val db: Double)
 
@@ -123,6 +124,9 @@ fun eqTargetFromPreferences(storedName: String?, gentleBass: Boolean): EqTarget 
     return if (gentleBass) EqTarget.Harman else EqTarget.Flat
 }
 
+/** Allowed bass-boost taper floor frequencies (Hz). */
+val BASS_BOOST_TAPER_FLOOR_HZ = doubleArrayOf(30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0)
+
 data class AnalysisOptions(
     val leftWindowMs: Double = 2.0,
     val rightWindowMs: Double = 500.0,
@@ -140,7 +144,29 @@ data class AnalysisOptions(
     val target: TargetCurve = TargetCurve.Flat,
     val referenceHz: Double = 1_000.0,
     val displayPoints: Int = 256,
+    /**
+     * When true, positive boost is tapered below [bassBoostTaperFloorHz] so
+     * room nulls and small-speaker limits are not driven hard. Cuts are unchanged.
+     */
+    val bassBoostTaperEnabled: Boolean = true,
+    /** Frequency below which boost is zero when taper is on. Ramp reaches full at max(floor+60, 100) Hz. */
+    val bassBoostTaperFloorHz: Double = 40.0,
 )
+
+/**
+ * Scale a positive boost by the optional LF taper. Cuts and zero gain pass through.
+ * Below [AnalysisOptions.bassBoostTaperFloorHz] boost is zero; quadratic ramp to
+ * full at `max(floor + 60, 100)` Hz.
+ */
+fun taperedBoostDb(hz: Double, gainDb: Double, options: AnalysisOptions): Double {
+    if (!options.bassBoostTaperEnabled || gainDb <= 0.0) return gainDb
+    val floor = options.bassBoostTaperFloorHz.coerceAtLeast(1.0)
+    val full = maxOf(floor + 60.0, 100.0)
+    if (hz <= floor) return 0.0
+    if (hz >= full) return gainDb
+    val t = ((hz - floor) / (full - floor)).coerceIn(0.0, 1.0)
+    return gainDb * t * t
+}
 
 data class AnalysisResult(
     val impulsePeakIndex: Int,
@@ -169,6 +195,11 @@ fun fitParametricEq(
     measured: List<SpectrumPoint>,
     sampleRate: Int,
     options: AnalysisOptions = AnalysisOptions(),
+    /**
+     * Frequencies where a boost is refused. Cuts may still land here.
+     * Filled from multi-level compression maps and refine EQ-immune nulls.
+     */
+    noBoost: List<EqImmuneRegion> = emptyList(),
 ): Pair<List<PeqBand>, Double> {
     val usable = measured.filter { it.hz in options.fitFromHz..options.fitToHz }
     require(usable.size >= 8) { "Not enough spectrum points to fit" }
@@ -187,9 +218,15 @@ fun fitParametricEq(
             }
         }
         if (worstAbs < options.stopDb) break
-        val gain = (error[worst] * options.strength).coerceIn(-options.maxCutDb, options.maxBoostDb)
-        if (abs(gain) < 0.4) break
+        var gain = (error[worst] * options.strength).coerceIn(-options.maxCutDb, options.maxBoostDb)
         val centre = freqs[worst]
+        if (gain > 0.0 && noBoost.any { it.contains(centre) || it.nearSixth(centre) }) {
+            // Compression or a fixed null: do not raise drive into that band.
+            error[worst] = 0.0
+            continue
+        }
+        gain = taperedBoostDb(centre, gain, options)
+        if (abs(gain) < 0.4) break
         if (bands.any { abs(log2(it.frequencyHz / centre)) < 1.0 / 6.0 }) {
             error[worst] = 0.0
             continue
@@ -248,7 +285,27 @@ fun filterMagnitudeDb(hz: Double, sampleRate: Int, bands: List<PeqBand>, preampD
  * The filter type is `PK` (peak). Bandwidth form is not used: the importer
  * reads the Q group.
  */
-fun equalizerApoPreset(bands: List<PeqBand>, preampDb: Double): String = buildString {
+fun equalizerApoPreset(bands: List<PeqBand>, preampDb: Double): String =
+    apoChannelBlock(bands, preampDb)
+
+/**
+ * Stereo APO with `Channel: L` and `Channel: R` blocks for tools that honour
+ * per-channel lines. Music Assistant’s Import APO/REW Preset without a channel
+ * selector still expects [equalizerApoPreset] for a shared parametric EQ.
+ */
+fun equalizerApoPresetStereo(
+    leftBands: List<PeqBand>,
+    leftPreampDb: Double,
+    rightBands: List<PeqBand>,
+    rightPreampDb: Double,
+): String = buildString {
+    append("Channel: L\n")
+    append(apoChannelBlock(leftBands, leftPreampDb))
+    append("Channel: R\n")
+    append(apoChannelBlock(rightBands, rightPreampDb))
+}
+
+private fun apoChannelBlock(bands: List<PeqBand>, preampDb: Double): String = buildString {
     append("Preamp: ")
     append(String.format(Locale.US, "%.2f", preampDb))
     append(" dB\n")
@@ -263,4 +320,10 @@ fun equalizerApoPreset(bands: List<PeqBand>, preampDb: Double): String = buildSt
         append(String.format(Locale.US, "%.3f", band.q))
         append('\n')
     }
+}
+
+/** True when [hz] lies within one-sixth octave of this region. */
+fun EqImmuneRegion.nearSixth(hz: Double): Boolean {
+    val pad = 2.0.pow(1.0 / 6.0)
+    return hz in (fromHz / pad)..(toHz * pad)
 }
