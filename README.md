@@ -1,12 +1,61 @@
 # MA-REQ
 
-An Android app that measures a room through a Music Assistant player and a calibrated USB microphone, then applies or exports a parametric EQ preset for that player.
+An Android app that measures a room through a Music Assistant player and a calibrated USB microphone, then applies or exports a parametric EQ preset or a convolution impulse response for that player.
 
 The measurement design is in [DESIGN.md](DESIGN.md).
+
+<p>
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="280" alt="Measure with example response graph" />
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="280" alt="Setup connection to Music Assistant" />
+</p>
 
 ## Licence
 
 MA-REQ is free software under the [GNU General Public License v3.0](LICENSE) (or any later version).
+
+## Usage
+
+### Connect Music Assistant
+
+1. In Music Assistant, create a long-lived token under Settings → Profile (or use a username and password).
+2. Install the app. Open **Setup**, or tap **Connect** on Measure when credentials are incomplete.
+3. Pick a server discovered on the LAN, or enter the host and API port. Prefix the host with `https://` for TLS; a plain address stays cleartext. The app prefers an IPv4 on the same subnet as the phone when several addresses are advertised.
+4. Authenticate with the token, or with username and password. The session or long-lived token is stored encrypted; the password is not stored.
+5. Choose the player. On Measure, set the sweep volume when a player is selected.
+6. In Setup, choose the sweep source:
+   - **This phone (HTTP)** (default): the phone serves a FLAC sweep over the LAN. Music Assistant must be able to open a TCP connection to the phone (not loopback).
+   - **Music Assistant file**: play a stereo 48 kHz file the server already indexes.
+   - **Sendspin**: the phone dials Music Assistant’s native Sendspin port (`8927`) and appears under Players. By default the app pairs with the same login used for Connect; Setup can turn automatic pairing off and use the pairing token instead. After pairing, the phone stores a long-term secret and reconnects without pairing again.
+
+Use **Edit connection** on Setup to change host or credentials after a successful connect.
+
+### Connect microphone
+
+1. Plug in a USB measurement microphone (Dayton Audio iMM-6C / UMM-6, or miniDSP UMIK-1 / UMIK-2).
+2. On Setup, grant microphone permission if asked, then refresh inputs and select the device. If Android shows a generic USB name, choose the model (a UMIK whose product string contains the model is selected automatically).
+3. Enter the serial printed on the microphone and tap **Download factory calibration**, or import a Room EQ Wizard–style `.txt` by hand. Factory download is optional and contacts the manufacturer once; the file is then stored offline for that model and serial.
+
+### Measure
+
+Measure is split into **Current setup**, **Capture**, and **Output** (plus **Review** after a result).
+
+1. Confirm server, player, microphone, and sweep source under Current setup. Tap **Connect** if the session is down and credentials are already filled.
+2. Under Capture, optionally enable **Apply EQ to the player after measure** (needs a login with `config.players.write`) and **Temporarily disable Music Assistant DSP** for a clean first sweep.
+3. Optional advanced options (phone HTTP only): separate left/right sweeps, multi-position average (1–3 seats), and multi-level compression / null guardrails.
+4. Optional: **Keep full capture for export** before measuring, or **Import capture zip** later to rebuild without a new sweep.
+5. Under Output, choose **Parametric EQ** or **Convolution IR**, a target (Flat, Harman, or B&K 5128, relative to 1 kHz), band count and max boost, and whether to taper bass boost.
+6. Tap **Measure**. After a successful fit, change Output options and tap **Generate room EQ** to rebuild from the retained capture (no new sweep).
+7. Optional: **Refine** (parametric EQ and phone HTTP only) remeasures with the remembered bands in the stimulus. **Review with EQ applied** plays the sweep again with DSP left as you set it and reports remaining deviation.
+
+Stereo L/R, multi-position, multi-level, and in-app refine need the phone HTTP sweep source. Absolute SPL and mixed-phase FIR are out of scope.
+
+### Load preset
+
+**Apply to player** writes the selected deliverable over the Music Assistant API when the login has `config.players.write` (admins do). Parametric apply enables Parametric EQ and disables convolution on that player; convolution apply uploads the WAV, enables Convolution, and disables parametric EQ so both are not combined.
+
+**Export / Share** writes an APO text file for parametric EQ, or a WAV for convolution, for manual import.
+
+In Music Assistant, for parametric EQ: open the player → DSP → Parametric EQ → Import APO/REW Preset. The file replaces the bands on all channels; a non-zero preamp is applied with them. For convolution: open the player → DSP → add Convolution → Manage IR Files (or use Apply to player to upload and attach).
 
 ## Build
 
@@ -68,22 +117,3 @@ podman build --target export -o type=local,dest=. .
 ### Emulator
 
 An AVD named `roomeq_api35` can run the debug APK against `tools/mass_stub.py` (`adb reverse` for the stub port). Start it with `tools/run-emulator.sh`. Store screenshots use the same AVD through `tools/capture-store-screenshots.py`. The sweep URL must be an address Music Assistant can open, not loopback on the phone. On a physical phone that is this device’s Wi-Fi address. On an emulator that address is not reachable from Music Assistant, so set Sweep host to the computer’s address, run `adb forward` for the sweep port, and relay that port onto the computer’s LAN interface if needed. `adb forward` alone listens on loopback only.
-
-## Measure
-
-1. In Music Assistant, create a long-lived token under Settings → Profile.
-2. Install the debug build. Open the Setup tab. The app lists Music Assistant servers found on the local network and prefers an address on the same subnet as the phone when several are advertised. You can also enter the host and the Music Assistant API port by hand. Authenticate with a long-lived token from Settings → Profile, or with a username and password. Prefix the host with `https://` when Music Assistant is served with TLS. A plain address uses cleartext.
-3. Choose the player. Set the volume you want for the sweep.
-4. Connect the microphone. The iMM-6C is USB-C. If Android shows a generic USB audio name, choose Dayton Audio iMM-6C. A UMIK whose name contains the model is selected on its own.
-5. Enter the serial printed on the microphone and fetch the factory `.txt`. iMM-6C uses Dayton’s iMM-6 lookup. UMIK files are the 0-degree set. You can still import a file by hand.
-6. Leave “Bypass DSP while measuring” on for the first sweep.
-7. Choose Flat, Harman, or B&K 5128 on Measure (relative to 1 kHz, not absolute SPL). By default the phone serves a FLAC sweep over HTTP. Setup can instead play a stereo 48 kHz file Music Assistant already indexes, or send the sweep as a Sendspin client uplink. For Sendspin, select that source while connected: the phone dials Music Assistant’s native Sendspin port (`8927`) so the device appears under Players (this is not mDNS discovery of the phone). By default the app pairs automatically with the same Music Assistant login used for Connect (a normal Profile token can configure players). Setup can turn automatic pairing off and use the pairing token instead. Measure then plays the live input. After pairing, the phone stores the long-term secret and reconnects without pairing again.
-8. Apply the APO preset to the player (Apply to player when your Music Assistant login has `config.players.write`), or export/import it by hand, and leave parametric EQ enabled. Optional: turn on Apply EQ to the player after measure so a successful fit writes the bands automatically.
-9. Optional: Refine on Measure applies the remembered PEQ to the phone HTTP sweep and measures again without importing the preset between passes. Sendspin and Music Assistant file sources cannot refine in-app.
-10. Review with EQ applied. The sweep runs again with that EQ in the path. The result is the deviation that remains.
-
-## Load the preset
-
-Apply to player writes the peaking bands and preamp into the selected player’s DSP over the API when the login has `config.players.write` (admins do). Export APO preset still writes `music_assistant_eq_settings_<player>_<date>.txt` for manual import.
-
-In Music Assistant, open the player, then DSP, then Parametric EQ, and choose Import APO/REW Preset. The file replaces the bands on all channels. A non-zero preamp is applied with them.
